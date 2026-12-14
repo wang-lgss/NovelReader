@@ -16,6 +16,7 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 
 const APP_BASE: &str = "https://api5-normal-sinfonlineb.fqnovel.com";
+const READER_BASE: &str = "https://api5-normal-sinfonlinec.fqnovel.com";
 const WEB_BASE: &str = "https://fanqienovel.com";
 const REG_KEY: &str = "ac25c67ddd8f38c1b37a2348828e222e";
 const UA_WEB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -139,17 +140,41 @@ const DEVICE_PROFILES: &[DeviceProfile] = &[
     },
 ];
 
-static DEVICE_IDENTITY: OnceLock<Result<DeviceIdentity, String>> = OnceLock::new();
+static DEVICE_IDENTITY: OnceLock<Mutex<Option<DeviceIdentity>>> = OnceLock::new();
 
-fn device_identity() -> Result<&'static DeviceIdentity, String> {
-    DEVICE_IDENTITY
-        .get_or_init(load_or_create_device_identity)
-        .as_ref()
-        .map_err(|e| e.clone())
+fn device_identity() -> Result<DeviceIdentity, String> {
+    let cell = DEVICE_IDENTITY.get_or_init(|| Mutex::new(None));
+    {
+        let cache = cell.lock().map_err(|_| "设备身份缓存锁失败".to_string())?;
+        if let Some(identity) = cache.as_ref() {
+            return Ok(identity.clone());
+        }
+    }
+    let identity = load_or_create_device_identity()?;
+    let mut cache = cell.lock().map_err(|_| "设备身份缓存锁失败".to_string())?;
+    *cache = Some(identity.clone());
+    Ok(identity)
+}
+
+/// 重置设备身份，用于连续正文空响应时兜底。会删除旧 device.json 并重新注册。
+pub fn reset_device_identity() -> Result<String, String> {
+    let file = device_identity_file();
+    if file.exists() {
+        fs::remove_file(&file).map_err(|e| format!("删除设备身份失败: {}", e))?;
+    }
+    let identity = load_or_create_device_identity()?;
+    let cell = DEVICE_IDENTITY.get_or_init(|| Mutex::new(None));
+    let mut cache = cell.lock().map_err(|_| "设备身份缓存锁失败".to_string())?;
+    *cache = Some(identity.clone());
+    drop(cache);
+    if let Ok(mut key) = CONTENT_KEY.get_or_init(|| Mutex::new(None)).lock() {
+        *key = None;
+    }
+    Ok(identity.device_id)
 }
 
 fn device_identity_file() -> PathBuf {
-    crate::shared::data_root().join("fanqie-device.json")
+    crate::shared::data_root().join("device.json")
 }
 
 fn load_or_create_device_identity() -> Result<DeviceIdentity, String> {
@@ -177,6 +202,7 @@ fn valid_device_identity(identity: &DeviceIdentity) -> bool {
         && identity.device_id.parse::<u64>().is_ok()
         && !identity.install_id.is_empty()
         && identity.install_id.parse::<u64>().is_ok()
+        && !identity.device_token.is_empty()
         && identity.cdid.len() == 36
         && identity.openudid.len() == 16
 }
@@ -206,86 +232,96 @@ fn register_device_identity() -> Result<DeviceIdentity, String> {
         "https://log.isnssdk.com/service/2/device_register/",
     ];
 
-    let profile = &DEVICE_PROFILES[rand::thread_rng().gen_range(0..DEVICE_PROFILES.len())];
-    let cdid = new_cdid();
-    let openudid = new_openudid();
-    let body = serde_json::json!({
-        "magic_tag": "ss_app_log",
-        "header": {
-            "display_name": "novelapp",
-            "update_version_code": 68132,
-            "manifest_version_code": 68132,
-            "aid": 1967,
-            "channel": "43536163a",
-            "package": "com.dragon.read",
-            "app_name": "novelapp",
-            "version_code": 68132,
-            "version_name": "6.8.1.32",
-            "device_platform": "android",
-            "language": "zh",
-            "region": "CN",
-            "cdid": cdid,
-            "openudid": openudid,
-            "device_model": profile.device_model,
-            "device_brand": profile.device_brand,
-            "device_manufacturer": profile.device_manufacturer,
-            "os_version": profile.os_version,
-            "os_api": profile.os_api,
-            "resolution": profile.resolution,
-            "dpi": profile.dpi,
-            "rom_version": profile.rom_version,
-        },
-        "_gen_time": now_secs(),
-    });
-    let body = serde_json::to_vec(&body).map_err(|e| format!("构建设备注册请求失败: {}", e))?;
-    let mut headers = HashMap::new();
-    headers.insert("Content-Type".into(), "application/json".into());
-    headers.insert("User-Agent".into(), "okhttp/3.12.13".into());
-
     let mut last_err = String::from("未知错误");
-    for url in REGISTER_URLS {
-        match http("POST", url, &headers, Some(&body)) {
-            Ok(raw) => {
-                let v = match json_value(&raw) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        last_err = e;
+    for attempt in 0..3 {
+        let profile = &DEVICE_PROFILES[rand::thread_rng().gen_range(0..DEVICE_PROFILES.len())];
+        let cdid = new_cdid();
+        let openudid = new_openudid();
+        let body = serde_json::json!({
+            "magic_tag": "ss_app_log",
+            "header": {
+                "display_name": "novelapp",
+                "update_version_code": 68132,
+                "manifest_version_code": 68132,
+                "aid": 1967,
+                "channel": "43536163a",
+                "package": "com.dragon.read",
+                "app_name": "novelapp",
+                "version_code": 68132,
+                "version_name": "6.8.1.32",
+                "device_platform": "android",
+                "language": "zh",
+                "region": "CN",
+                "cdid": cdid,
+                "openudid": openudid,
+                "device_model": profile.device_model,
+                "device_brand": profile.device_brand,
+                "device_manufacturer": profile.device_manufacturer,
+                "os_version": profile.os_version,
+                "os_api": profile.os_api,
+                "resolution": profile.resolution,
+                "dpi": profile.dpi,
+                "rom_version": profile.rom_version,
+            },
+            "_gen_time": now_secs(),
+        });
+        let body = serde_json::to_vec(&body).map_err(|e| format!("构建设备注册请求失败: {}", e))?;
+        let mut headers = HashMap::new();
+        headers.insert("Content-Type".into(), "application/json".into());
+        headers.insert("User-Agent".into(), "okhttp/3.12.13".into());
+
+        for url in REGISTER_URLS {
+            match http("POST", url, &headers, Some(&body)) {
+                Ok(raw) => {
+                    let v = match json_value(&raw) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            last_err = e;
+                            continue;
+                        }
+                    };
+                    let device_id = {
+                        let s = as_str(&v, "device_id_str");
+                        if s.is_empty() { as_str(&v, "device_id") } else { s }
+                    };
+                    let install_id = {
+                        let s = as_str(&v, "install_id_str");
+                        if s.is_empty() { as_str(&v, "install_id") } else { s }
+                    };
+                    let device_token = as_str(&v, "device_token");
+                    if device_id.is_empty() || device_id == "0" || install_id.is_empty() || install_id == "0" {
+                        last_err = "设备注册未返回有效 ID".into();
                         continue;
                     }
-                };
-                let device_id = {
-                    let s = as_str(&v, "device_id_str");
-                    if s.is_empty() { as_str(&v, "device_id") } else { s }
-                };
-                let install_id = {
-                    let s = as_str(&v, "install_id_str");
-                    if s.is_empty() { as_str(&v, "install_id") } else { s }
-                };
-                if device_id.is_empty() || device_id == "0" || install_id.is_empty() || install_id == "0" {
-                    last_err = format!("设备注册未返回有效 ID: {}", String::from_utf8_lossy(&raw));
-                    continue;
+                    if device_token.is_empty() {
+                        last_err = "设备注册未返回 device_token，可能当前 IP 注册受限".into();
+                        continue;
+                    }
+                    return Ok(DeviceIdentity {
+                        device_id,
+                        install_id,
+                        device_token,
+                        cdid,
+                        openudid,
+                        region: "cn-zj".into(),
+                        model: DeviceModel {
+                            device_model: profile.device_model.into(),
+                            device_brand: profile.device_brand.into(),
+                            device_manufacturer: profile.device_manufacturer.into(),
+                            os_version: profile.os_version.into(),
+                            os_api: profile.os_api,
+                            resolution: profile.resolution.into(),
+                            dpi: profile.dpi,
+                            rom_version: profile.rom_version.into(),
+                        },
+                        created_at: now_secs(),
+                    });
                 }
-                return Ok(DeviceIdentity {
-                    device_id,
-                    install_id,
-                    device_token: as_str(&v, "device_token"),
-                    cdid,
-                    openudid,
-                    region: "cn-zj".into(),
-                    model: DeviceModel {
-                        device_model: profile.device_model.into(),
-                        device_brand: profile.device_brand.into(),
-                        device_manufacturer: profile.device_manufacturer.into(),
-                        os_version: profile.os_version.into(),
-                        os_api: profile.os_api,
-                        resolution: profile.resolution.into(),
-                        dpi: profile.dpi,
-                        rom_version: profile.rom_version.into(),
-                    },
-                    created_at: now_secs(),
-                });
+                Err(e) => last_err = e,
             }
-            Err(e) => last_err = e,
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(800));
         }
     }
     Err(format!("设备注册失败: {}", last_err))
@@ -834,9 +870,44 @@ fn category_name(d: &serde_json::Value) -> String {
     if c.is_empty() { raw } else { c }
 }
 
-// ===== 免签接口 =====
+// ===== 书籍详情 / 目录：App 优先，Web 兜底 =====
 
 pub fn book_info(book_id: &str) -> Result<BookDetail, String> {
+    match book_info_app(book_id) {
+        Ok(info) if !info.title.is_empty() => Ok(info),
+        _ => book_info_web(book_id),
+    }
+}
+
+fn book_info_app(book_id: &str) -> Result<BookDetail, String> {
+    let query = device_query(&[("book_id", book_id.to_string())])?;
+    let url = format!("{}/reading/bookapi/detail/v?{}", APP_BASE, query);
+    let headers = app_headers(&query, now_secs())?;
+    let raw = http("GET", &url, &headers, None)?;
+    let v = json_value(&raw)?;
+    if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
+        return Err(format!("App 详情接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
+    }
+    let d = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
+    let cover = {
+        let u = as_str(&d, "thumb_url");
+        if u.is_empty() { as_str(&d, "detail_page_thumb_url") } else { u }
+    };
+    Ok(BookDetail {
+        id: as_str(&d, "book_id"),
+        title: as_str(&d, "book_name"),
+        author: as_str(&d, "author"),
+        abstract_text: as_str(&d, "abstract"),
+        cover,
+        category: as_str(&d, "category"),
+        status: as_str(&d, "creation_status"),
+        word_count: as_u64(&d, "word_number"),
+        read_count: as_u64(&d, "read_count"),
+        last_chapter_title: as_str(&d, "last_chapter_title"),
+    })
+}
+
+fn book_info_web(book_id: &str) -> Result<BookDetail, String> {
     let url = format!("{}/api/book/info?bookId={}", WEB_BASE, url_encode(book_id));
     let body = http("GET", &url, &web_headers(), None)?;
     let v = json_value(&body)?;
@@ -863,6 +934,42 @@ pub fn book_info(book_id: &str) -> Result<BookDetail, String> {
 }
 
 pub fn chapters(book_id: &str) -> Result<Vec<ChapterItem>, String> {
+    match chapters_app(book_id) {
+        Ok(list) if !list.is_empty() => Ok(list),
+        _ => chapters_web(book_id),
+    }
+}
+
+fn chapters_app(book_id: &str) -> Result<Vec<ChapterItem>, String> {
+    let query = device_query(&[("book_id", book_id.to_string())])?;
+    let url = format!("{}/reading/bookapi/directory/all_items/v?{}", APP_BASE, query);
+    let headers = app_headers(&query, now_secs())?;
+    let raw = http("GET", &url, &headers, None)?;
+    let v = json_value(&raw)?;
+    if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
+        return Err(format!("App 目录接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
+    }
+    let items = v
+        .pointer("/data/item_data_list")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let item_id = as_str(item, "item_id");
+            if item_id.is_empty() {
+                return None;
+            }
+            Some(ChapterItem {
+                item_id,
+                title: as_str(item, "title"),
+            })
+        })
+        .collect())
+}
+
+fn chapters_web(book_id: &str) -> Result<Vec<ChapterItem>, String> {
     let url = format!("{}/api/reader/directory/detail?bookId={}", WEB_BASE, url_encode(book_id));
     let body = http("GET", &url, &web_headers(), None)?;
     let v = json_value(&body)?;
@@ -1005,6 +1112,9 @@ pub fn rank_books(algo: &str) -> Result<Vec<RankBook>, String> {
                     if id.is_empty() || !seen.insert(id.clone()) {
                         continue;
                     }
+                    if as_str(&b, "book_type") == "1" {
+                        continue;
+                    }
                     let rank = serde_json::from_str::<serde_json::Value>(&as_str(&b, "recommend_info"))
                         .ok()
                         .and_then(|x| x.get("rank").cloned())
@@ -1064,6 +1174,7 @@ pub fn search_app(query: &str) -> Result<Vec<crate::shared::StoreBook>, String> 
         return Err(format!("搜索接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
     }
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let cells = v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default();
     for cell in cells {
         let book = match cell.get("book_data") {
@@ -1076,6 +1187,39 @@ pub fn search_app(query: &str) -> Result<Vec<crate::shared::StoreBook>, String> 
         if id.is_empty() {
             continue;
         }
+
+        // 听书条目可能承载小说的别名搜索命中；映射到原版后仍只输出小说。
+        let is_audio = as_str(&book, "book_type") == "1";
+        let target_id = if is_audio {
+            let related = as_str(&book, "related_novel_bookid");
+            if related.is_empty() {
+                continue;
+            }
+            related
+        } else {
+            id
+        };
+        if !seen.insert(target_id.clone()) {
+            continue;
+        }
+
+        if is_audio {
+            let info = match book_info(&target_id) {
+                Ok(info) => info,
+                Err(_) => continue,
+            };
+            out.push(crate::shared::StoreBook {
+                id: info.id,
+                title: info.title,
+                author: info.author,
+                abstract_text: info.abstract_text,
+                cover: info.cover,
+                score: as_str(&book, "score"),
+                category: info.category,
+            });
+            continue;
+        }
+
         let audio = as_str(&book, "audio_thumb_uri");
         let thumb = as_str(&book, "thumb_url");
         let title = {
@@ -1083,7 +1227,7 @@ pub fn search_app(query: &str) -> Result<Vec<crate::shared::StoreBook>, String> 
             if t.is_empty() { as_str(&cell, "cell_name") } else { t }
         };
         out.push(crate::shared::StoreBook {
-            id,
+            id: target_id,
             title,
             author: as_str(&book, "author"),
             abstract_text: as_str(&book, "abstract"),
@@ -1116,7 +1260,13 @@ pub fn cover_jpeg(url: &str) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
     let raw = http("GET", url, &web_headers(), None)?;
-    let jpeg = crate::heif::decode_heic(&raw)?;
+    let jpeg = if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
+        raw
+    } else if raw.len() >= 12 && &raw[4..8] == b"ftyp" {
+        crate::heif::decode_heic(&raw)?
+    } else {
+        return Err("不支持的封面图片格式".into());
+    };
     let mut guard = cache.lock().map_err(|e| e.to_string())?;
     if guard.len() > 256 {
         guard.clear();
@@ -1168,48 +1318,47 @@ fn fetch_contents_mode(item_ids: &[String], book_id: &str, req_type: &str) -> Re
     }
     let real = content_key(false)?;
     let key_bytes = hex_decode(&real);
-    let ts = now_secs();
-    let now_ms = now_millis().to_string();
-    let query = device_query(&[
-        ("_rticket", now_ms.clone()),
-        ("item_ids", item_ids.join(",")),
-        ("book_id", book_id.to_string()),
-        ("req_type", req_type.to_string()),
-        ("key_register_ts", now_ms),
-    ])?;
-    let url = format!("{}/reading/reader/batch_full/v?{}", APP_BASE, query);
-    let headers = app_headers(&query, ts)?;
-    let raw = http("GET", &url, &headers, None)?;
-    let v = json_value(&raw)?;
-    if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
-        return Err(format!("正文接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
-    }
     let mut out = HashMap::new();
-    if let Some(data) = v.get("data").and_then(|x| x.as_object()) {
-        for (iid, item) in data {
-            let content = item.get("content").and_then(|x| x.as_str()).unwrap_or("");
-            if content.is_empty() {
-                continue;
-            }
-            let ct = match base64::engine::general_purpose::STANDARD.decode(content) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            if ct.len() < 32 {
-                continue;
-            }
-            let mut plain = aes_cbc_decrypt(&key_bytes, &ct[..16], &ct[16..]);
-            if plain.len() >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
-                use flate2::read::GzDecoder;
-                let mut d = GzDecoder::new(&plain[..]);
-                let mut buf = Vec::new();
-                if d.read_to_end(&mut buf).is_ok() {
-                    plain = buf;
-                }
-            }
-            let html = String::from_utf8_lossy(&plain).to_string();
-            out.insert(iid.clone(), html_to_text(&html));
+    for item_id in item_ids {
+        let query = device_query(&[
+            ("_rticket", now_millis().to_string()),
+            ("item_id", item_id.clone()),
+            ("book_id", book_id.to_string()),
+            ("req_type", req_type.to_string()),
+            ("key_register_ts", now_millis().to_string()),
+        ])?;
+        let url = format!("{}/reading/reader/full/v?{}", READER_BASE, query);
+        let headers = app_headers(&query, now_secs())?;
+        let raw = http("GET", &url, &headers, None)?;
+        let v = json_value(&raw)?;
+        if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
+            return Err(format!("正文接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
         }
+        let Some(item) = v.get("data").and_then(|x| x.as_object()) else {
+            continue;
+        };
+        let content = item.get("content").and_then(|x| x.as_str()).unwrap_or("");
+        if content.is_empty() {
+            continue;
+        }
+        let ct = match base64::engine::general_purpose::STANDARD.decode(content) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        if ct.len() < 32 {
+            continue;
+        }
+        let mut plain = aes_cbc_decrypt(&key_bytes, &ct[..16], &ct[16..]);
+        if plain.len() >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
+            use flate2::read::GzDecoder;
+            let mut d = GzDecoder::new(&plain[..]);
+            let mut buf = Vec::new();
+            if d.read_to_end(&mut buf).is_ok() {
+                plain = buf;
+            }
+        }
+        let html = String::from_utf8_lossy(&plain).to_string();
+        out.insert(item_id.clone(), html_to_text(&html));
     }
     Ok(out)
 }

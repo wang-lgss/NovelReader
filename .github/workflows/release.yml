@@ -29,6 +29,16 @@ jobs:
         with:
           cache: true
 
+      - name: Stage frontend resources
+        run: |
+          $dest = "src-tauri/resources/frontend"
+          if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+          Copy-Item frontend $dest -Recurse
+        shell: pwsh
+
+      - name: Build server binary
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin server
+
       - name: Build Tauri
         run: npx tauri build
 
@@ -38,8 +48,11 @@ jobs:
           $dist = "dist"
           New-Item -ItemType Directory -Force -Path $dist
           Copy-Item src-tauri/target/release/NovelReader.exe "$dist/NovelReader.exe"
-          Copy-Item src-tauri/resources/heif "$dist/heif" -Recurse
-          Compress-Archive -Path "$dist/NovelReader.exe", "$dist/heif" -DestinationPath "$dist/NovelReader_${version}_x64-portable.zip"
+          Copy-Item src-tauri/target/release/server.exe "$dist/server.exe"
+          New-Item -ItemType Directory -Force -Path "$dist/resources"
+          Copy-Item src-tauri/resources/heif "$dist/resources/heif" -Recurse
+          Copy-Item src-tauri/resources/frontend "$dist/resources/frontend" -Recurse
+          Compress-Archive -Path "$dist/NovelReader.exe", "$dist/server.exe", "$dist/resources" -DestinationPath "$dist/NovelReader_${version}_x64-portable.zip"
         shell: pwsh
 
       - name: Extract release notes

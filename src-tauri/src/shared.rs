@@ -144,15 +144,120 @@ pub fn base_dir() -> PathBuf {
 /// 1. `NOVELREADER_DATA_DIR` 环境变量；
 /// 2. 开发/源码布局：从 exe 所在目录向上查找同时包含 `package.json` 与 `src-tauri` 的目录；
 /// 3. 否则使用 exe 所在目录（便携版，数据跟着程序走）。
+///
+/// 默认数据放在程序目录下的 `data/`，旧版散落在程序根目录的数据会一次性迁移进去。
 pub fn data_root() -> PathBuf {
     if let Ok(dir) = std::env::var("NOVELREADER_DATA_DIR") {
         if !dir.trim().is_empty() {
             let p = PathBuf::from(dir);
-            fs::create_dir_all(&p).ok();
-            return p;
+            if prepare_writable_dir(&p) {
+                return p;
+            }
         }
     }
-    discover_data_root(&base_dir())
+
+    let base = discover_data_root(&base_dir());
+    let data = base.join("data");
+    if prepare_writable_dir(&data) {
+        migrate_legacy_data(&base, &data);
+        return data;
+    }
+
+    // 便携版放在只读目录（例如 Program Files）时，不能让 WebView2
+    // 和书架初始化一起卡死。退回到用户可写目录，保证程序还能启动。
+    let fallback = fallback_data_dir();
+    if prepare_writable_dir(&fallback) {
+        return fallback;
+    }
+    let temp = std::env::temp_dir().join("NovelReader").join("data");
+    let _ = prepare_writable_dir(&temp);
+    temp
+}
+
+fn prepare_writable_dir(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".novelreader-write-test");
+    match fs::write(&probe, b"ok") {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn fallback_data_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return PathBuf::from(local).join("NovelReader").join("data");
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata).join("NovelReader").join("data");
+        }
+    }
+    std::env::temp_dir().join("NovelReader").join("data")
+}
+
+fn migrate_legacy_data(base: &Path, data: &Path) {
+    for name in [
+        "books",
+        "books.json",
+        "online-books.json",
+        "settings.json",
+        "store-progress.json",
+        "webview2",
+    ] {
+        let src = base.join(name);
+        let dst = data.join(name);
+        if src.exists() && !dst.exists() {
+            move_path(&src, &dst);
+        }
+    }
+
+    let old_device = base.join("fanqie-device.json");
+    let new_device = data.join("device.json");
+    if old_device.exists() && !new_device.exists() {
+        move_path(&old_device, &new_device);
+    }
+
+    let legacy_device = data.join("fanqie-device.json");
+    if legacy_device.exists() && !new_device.exists() {
+        move_path(&legacy_device, &new_device);
+    }
+}
+
+fn move_path(src: &Path, dst: &Path) {
+    if fs::rename(src, dst).is_ok() {
+        return;
+    }
+
+    if src.is_file() {
+        let _ = fs::copy(src, dst);
+    } else if src.is_dir() {
+        copy_dir(src, dst);
+    }
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    if fs::create_dir_all(dst).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            let _ = fs::copy(&path, &target);
+        }
+    }
 }
 
 fn discover_data_root(exe_dir: &Path) -> PathBuf {
@@ -411,12 +516,6 @@ fn write_online_books(base: &Path, data: &OnlineBooksData) -> Result<(), String>
     .map_err(|e| format!("保存在线书籍失败：{}", e))
 }
 
-fn backup_once(src: &Path, dst: &Path) {
-    if src.exists() && !dst.exists() {
-        let _ = fs::copy(src, dst);
-    }
-}
-
 pub fn ensure_online_books(base: &Path) {
     ensure_data(base);
     if online_books_file(base).exists() {
@@ -458,9 +557,6 @@ pub fn ensure_online_books(base: &Path) {
             last_read_at: String::new(),
         });
     }
-
-    backup_once(&data_file(base), &base.join("books.pre-online-v1.json"));
-    backup_once(&store_progress_file(base), &base.join("store-progress.pre-online-v1.json"));
 
     // 先写在线上，再移除 books.json 里的在线条目。
     if write_online_books(base, &OnlineBooksData { books: online }).is_err() {
@@ -943,6 +1039,28 @@ mod tests {
     }
 
     #[test]
+    fn test_migrate_legacy_data_layout() {
+        let base = std::env::temp_dir().join(format!("nr_migrate_layout_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("books")).unwrap();
+        std::fs::write(base.join("books.json"), "{\"books\":[]}").unwrap();
+        std::fs::write(base.join("settings.json"), "{}").unwrap();
+        std::fs::write(base.join("fanqie-device.json"), "{}").unwrap();
+
+        let data = base.join("data");
+        migrate_legacy_data(&base, &data);
+
+        assert!(data.join("books").is_dir());
+        assert!(data.join("books.json").is_file());
+        assert!(data.join("settings.json").is_file());
+        assert!(data.join("device.json").is_file());
+        assert!(!base.join("books.json").exists());
+        assert!(!base.join("fanqie-device.json").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn test_write_atomic_replaces_existing() {
         let base = std::env::temp_dir().join(format!("nr_atomic_{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
@@ -1047,8 +1165,8 @@ mod tests {
         let local_only = load_books(&base);
         assert!(local_only.books.iter().all(|b| b.store_id.is_none()));
         assert!(base.join("online-books.json").exists());
-        assert!(base.join("books.pre-online-v1.json").exists());
-        assert!(base.join("store-progress.pre-online-v1.json").exists());
+        assert!(!base.join("books.pre-online-v1.json").exists());
+        assert!(!base.join("store-progress.pre-online-v1.json").exists());
 
         let online_data = load_online_books(&base);
         let directed = online_data.books.iter().find(|b| b.store_id == "sid-direct").unwrap();

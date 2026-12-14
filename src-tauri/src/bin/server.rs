@@ -1,12 +1,6 @@
-// 独立 HTTP 服务端，替代 Node.js server.js
-// 与 Tauri 共用 shared.rs 业务逻辑
+// 独立 HTTP 服务端，使用与 Tauri 完全相同的库实现。
 // 编译: cargo build --bin server
-#[path = "../shared.rs"]
-mod shared;
-#[path = "../fanqie.rs"]
-mod fanqie;
-#[path = "../heif.rs"]
-mod heif;
+use novelreader_lib::{fanqie, shared};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +9,7 @@ use tiny_http::{Header, Method, Request, Response};
 const PORT: u16 = 2048;
 
 fn main() {
-    let server = tiny_http::Server::http(format!("0.0.0.0:{}", PORT)).unwrap();
+    let server = tiny_http::Server::http(format!("127.0.0.1:{}", PORT)).unwrap();
     let frontend = find_frontend();
     let base = shared::data_root();
 
@@ -49,6 +43,7 @@ fn main() {
     (Method::Post, "/api/store/rank") => handle_store_rank(request),
     (Method::Post, "/api/cover") => handle_cover(request),
     (Method::Post, "/api/cover-batch") => handle_cover_batch(request),
+    (Method::Post, "/api/reset-device") => handle_reset_device(request),
             (Method::Post, "/api/store/add-book") => handle_add_store_book(request, &base),
             (Method::Post, "/api/store/get-progress") => handle_get_store_progress(request, &base),
             (Method::Post, "/api/store/save-progress") => handle_save_store_progress(request, &base),
@@ -68,9 +63,10 @@ fn find_frontend() -> PathBuf {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     for _ in 0..4 {
-        let f = dir.join("frontend").join("index.html");
-        if f.exists() {
-            return dir.join("frontend");
+        for candidate in [dir.join("frontend"), dir.join("resources").join("frontend")] {
+            if candidate.join("index.html").exists() {
+                return candidate;
+            }
         }
         if let Some(parent) = dir.parent() {
             dir = parent.to_path_buf();
@@ -414,8 +410,14 @@ struct CoverBatchBody {
     urls: Vec<String>,
 }
 
-fn handle_cover_batch(mut request: Request) {
-    use base64::Engine as _;
+fn handle_reset_device(request: Request) {
+    match fanqie::reset_device_identity() {
+        Ok(device_id) => json_response(request, &device_id),
+        Err(e) => json_error(request, &e, 502),
+    }
+}
+
+fn handle_cover_batch(mut request: Request) {    use base64::Engine as _;
     let body = read_body(&mut request);
     if let Ok(b) = serde_json::from_str::<CoverBatchBody>(&body) {
         let covers: Vec<Option<String>> = fanqie::cover_batch(&b.urls)

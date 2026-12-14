@@ -52,25 +52,109 @@ npm install
 
 ### 开发模式
 
-双击 `start.bat` 即可：它会自动启动 2048 端口的 HTTP 服务、等待就绪，再打开桌面窗口；浏览器端需要在浏览器中手动打开 `http://localhost:2048`。关闭窗口后自动停掉服务。运行日志统一写在 `logs/`（已 gitignore）。
+`start.bat` 提供两个模式：
 
-也可以手动分两个终端：
+```text
+1. 桌面模式：Tauri invoke，不启动 HTTP API
+2. 浏览器模式：启动 HTTP server，浏览器访问 127.0.0.1:2048
+```
+
+也可以直接运行：
+
+```text
+start-desktop.bat    # 桌面模式
+start-browser.bat    # 浏览器模式
+```
+
+桌面模式不需要 2048 端口，API 直接走 Tauri invoke；浏览器模式才依赖 `server.exe`。
+运行日志统一写在 `logs/`（已 gitignore）。
+
+手动启动浏览器模式：
 
 ```bash
-# 终端 1：启动 HTTP 服务（浏览器模式，同时为 tauri dev 提供前端）
 cargo run --manifest-path src-tauri/Cargo.toml --bin server
-
-# 终端 2：启动 Tauri 开发服务器
-npx tauri dev
 ```
+
+### 发布包 / 便携版浏览器模式
+
+安装包和便携包都包含：
+
+```text
+NovelReader.exe              # 桌面窗口
+server.exe                   # 本地 HTTP 服务
+resources\frontend\          # 浏览器模式网页
+resources\heif\*.dll         # HEIC 封面解码
+```
+
+便携版解压后的结构：
+
+```text
+NovelReader_2.0.3_x64-portable\
+├── NovelReader.exe
+├── server.exe
+├── resources\
+│   ├── frontend\
+│   │   ├── index.html
+│   │   ├── renderer.js
+│   │   ├── styles.css
+│   │   └── tauri-bridge.js
+│   └── heif\
+│       └── *.dll
+└── data\                    # 首次运行后生成
+```
+
+浏览器模式：
+
+1. 双击 `server.exe`；
+2. 服务默认自动打开 `http://127.0.0.1:2048`；
+3. 关闭 `server.exe` 控制台即可停止服务。
+
+也可以先手动启动：
+
+```powershell
+server.exe --no-open
+```
+
+然后自己打开：
+
+```text
+http://127.0.0.1:2048
+```
+
+服务只监听本机回环地址，局域网中的其他设备无法访问。桌面端和网页端共用同一个数据目录。
 
 ### 构建
 
 ```bash
+cargo build --release --manifest-path src-tauri/Cargo.toml --bin server
 npx tauri build
 ```
 
 产物在 `src-tauri/target/release/bundle/`。
+
+### 发布
+
+发布由 `.github/workflows/release.yml` 在推送版本标签后远程构建并发布：
+
+```bash
+git tag v2.0.3
+git push origin v2.0.3
+```
+
+推送前确认：
+
+```text
+package.json / package-lock.json / Cargo.toml / Cargo.lock / tauri.conf.json 版本一致
+CHANGELOG.md 有对应版本条目
+工作区已提交
+```
+
+远程构建会生成：
+
+```text
+NovelReader_2.0.3_x64-setup.exe
+NovelReader_2.0.3_x64-portable.zip
+```
 
 ## 项目结构
 
@@ -95,12 +179,18 @@ npx tauri build
 │   ├── Cargo.toml
 │   └── tauri.conf.json
 ├── .github/workflows/    # GitHub Actions 构建流程
-├── start.bat             # 启动 HTTP 服务和桌面窗口
-├── start.ps1             # 启动脚本实现
-├── books/                # 本地书正文（已 gitignore）
-├── books.json            # 本地书架数据（已 gitignore）
-├── online-books.json     # 在线书数据与进度（已 gitignore）
-├── settings.json         # 用户设置（已 gitignore）
+├── start.bat             # 启动菜单：桌面 / 浏览器
+├── start-desktop.bat     # 桌面模式（Tauri invoke）
+├── start-browser.bat     # 浏览器模式（HTTP server）
+├── start-desktop.ps1     # 桌面启动实现
+├── start-browser.ps1     # 浏览器启动实现
+├── start.ps1             # 兼容入口，默认桌面模式
+├── data/                 # 用户数据目录（已 gitignore）
+│   ├── books/            # 本地书正文
+│   ├── books.json        # 本地书架数据
+│   ├── online-books.json # 在线书数据与进度
+│   ├── settings.json     # 用户设置
+│   └── device.json       # 每用户设备身份
 └── exports/              # 导出的 TXT（已 gitignore）
 ```
 
@@ -109,16 +199,18 @@ npx tauri build
 桌面端与网页端共用同一份书架、阅读进度和设置：
 
 - **源码/开发布局**：从 exe 所在目录向上查找同时包含 `package.json` 与 `src-tauri` 的目录，也就是项目根目录；
-- **便携版**：数据放在 exe 同目录；
+- **便携版/安装版**：数据放在程序目录下的 `data/`；
+- 旧版本散落在程序根目录的数据会自动迁移到 `data/`；
 - 可用环境变量 `NOVELREADER_DATA_DIR` 强制指定数据目录。
 
 数据文件职责：
 
 ```text
-books/             本地书正文
-books.json         本地书书架记录和本地进度
-online-books.json  所有在线书、书架状态、阅读进度
-settings.json      主题、字号、行距、上次打开的书
+data/books/             本地书正文
+data/books.json         本地书书架记录和本地进度
+data/online-books.json  所有在线书、书架状态、阅读进度
+data/settings.json      主题、字号、行距、上次打开的书
+data/device.json        每用户设备身份（device_id、install_id 等）
 ```
 
 在线书不区分是否加入书架，统一保存在 `online-books.json`；  

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "NovelReader",
-  "version": "2.0.1",
+  "version": "2.0.3",
   "identifier": "com.novelreader.app",
   "build": {
     "frontendDist": "../frontend",
@@ -17,8 +17,16 @@
   "bundle": {
     "active": true,
     "targets": "nsis",
+    "windows": {
+      "nsis": {
+        "installerHooks": "nsis-hooks.nsh"
+      }
+    },
+    "publisher": "NovelReader",
+    "copyright": "Copyright (C) 2026 NovelReader",
     "resources": [
-      "resources/heif/*"
+      "resources/heif/*",
+      "resources/frontend/*"
     ],
     "icon": [
       "icons/32x32.png",

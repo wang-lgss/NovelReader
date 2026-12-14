@@ -163,10 +163,10 @@ fn apply_dwm_titlebar(hwnd: isize, night: bool) {
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
     let caption = if night { 0x001B1B1B_u32 } else { 0x00E6EEF3_u32 };
     let text = if night { 0x00CCCCCC_u32 } else { 0x0038424A_u32 };
-    let border = if night { 0x00333333_u32 } else { 0x00CFDBE3_u32 };
     let dark_mode = if night { 1_u32 } else { 0_u32 };
 
     unsafe fn set(hwnd: isize, attribute: u32, value: u32) {
@@ -183,7 +183,7 @@ fn apply_dwm_titlebar(hwnd: isize, night: bool) {
         set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark_mode);
         set(hwnd, DWMWA_CAPTION_COLOR, caption);
         set(hwnd, DWMWA_TEXT_COLOR, text);
-        set(hwnd, DWMWA_BORDER_COLOR, border);
+        set(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
     }
 }
 
@@ -205,6 +205,11 @@ fn store_contents(bookId: String, itemIds: Vec<String>) -> Result<std::collectio
 #[tauri::command]
 fn store_download_contents(bookId: String, itemIds: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
     fanqie::fetch_contents_download(&itemIds, &bookId)
+}
+
+#[tauri::command]
+fn reset_device_identity() -> Result<String, String> {
+    fanqie::reset_device_identity()
 }
 
 #[tauri::command]
@@ -412,6 +417,7 @@ pub fn run() {
             store_chapters,
             store_contents,
             store_download_contents,
+            reset_device_identity,
             rank_books,
             cover_jpeg,
             cover_batch,
