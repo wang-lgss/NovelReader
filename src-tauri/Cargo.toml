@@ -1,6 +1,6 @@
 [package]
 name = "NovelReader"
-version = "2.0.3"
+version = "2.0.2"
 description = "NovelReader local novel reader"
 authors = ["NovelReader"]
 license = ""

@@ -89,7 +89,7 @@ resources\heif\*.dll         # HEIC 封面解码
 便携版解压后的结构：
 
 ```text
-NovelReader_2.0.3_x64-portable\
+NovelReader_2.0.2_x64-portable\
 ├── NovelReader.exe
 ├── server.exe
 ├── resources\
@@ -137,8 +137,8 @@ npx tauri build
 发布由 `.github/workflows/release.yml` 在推送版本标签后远程构建并发布：
 
 ```bash
-git tag v2.0.3
-git push origin v2.0.3
+git tag v2.0.2
+git push origin v2.0.2
 ```
 
 推送前确认：
@@ -152,8 +152,8 @@ CHANGELOG.md 有对应版本条目
 远程构建会生成：
 
 ```text
-NovelReader_2.0.3_x64-setup.exe
-NovelReader_2.0.3_x64-portable.zip
+NovelReader_2.0.2_x64-setup.exe
+NovelReader_2.0.2_x64-portable.zip
 ```
 
 ## 项目结构
