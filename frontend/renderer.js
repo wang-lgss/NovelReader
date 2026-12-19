@@ -25,6 +25,7 @@ const btnOpen = document.getElementById("btnOpen");
 const btnBookshelf = document.getElementById("btnBookshelf");
 const btnStore = document.getElementById("btnStore");
 const store = document.getElementById("store");
+const settingsPage = document.getElementById("settingsPage");
 const storeInput = document.getElementById("storeInput");
 const storeSearchBtn = document.getElementById("storeSearchBtn");
 const storeHint = document.getElementById("storeHint");
@@ -65,15 +66,26 @@ let currentIndex = 0;
 let currentTheme = "day";
 let fontSize = 17;
 let lineHeight = 2.0;
+let autoCheckUpdates = false;
+let appVersion = "2.0.3";
+let updateInfo = null;
 
 // ===== 启动：加载设置 + 恢复上次状态 =====
 (async function init() {
   const settings = await api.getSettings();
   if (settings.error) { loadBookshelf(); return; }
 
+  autoCheckUpdates = Boolean(settings.autoCheckUpdates);
   applyFontSize(settings.fontSize || 17);
   applyLineHeight(settings.lineHeight || 2.0);
   applyTheme(settings.theme || "day");
+  try {
+    const version = await api.appVersion();
+    if (typeof version === "string" && version) appVersion = version;
+  } catch (_) {}
+  if (autoCheckUpdates) {
+    setTimeout(() => { checkForUpdates(false); }, 2500);
+  }
 
   if (settings.lastBookId) {
     // 恢复上次打开的书籍
@@ -113,12 +125,20 @@ let lineHeight = 2.0;
 async function loadBookshelf() {
   // 离开阅读页前保存进度
   if (currentBook) await saveProgress();
+  if (_scrollSaveTimer) {
+    clearTimeout(_scrollSaveTimer);
+    _scrollSaveTimer = null;
+  }
   if (onlineReading) {
     if (onlineReading.from === "store") currentBook = null;
     onlineReading = null;
   }
   const books = await api.getBooks();
-  if (books.error) { bookList.innerHTML = '<p class="bookEmpty">加载书架失败，请重试</p>'; showBookshelf(); return; }
+  if (books.error) {
+    bookList.innerHTML = `<p class="bookEmpty">加载书架失败：${esc(String(books.error))}</p>`;
+    showBookshelf();
+    return;
+  }
   if (books.length === 0) {
     bookList.innerHTML = '<p class="bookEmpty">书架空着，点击「导入」添加小说</p>';
   } else {
@@ -126,7 +146,7 @@ async function loadBookshelf() {
       <div class="bookItem" data-id="${b.id}">
         <span class="bookName">${esc(b.name)}</span>${b.storeId ? '<span class="bookBadge onlineBadge">在线</span>' : '<span class="bookBadge localBadge">本地</span>'}
         <input class="bookRenameInput" value="${esc(b.name)}" maxlength="50" style="display:none" />
-        <button class="bookRename" data-id="${b.id}">重命名</button>
+        ${b.storeId ? "" : `<button class="bookRename" data-id="${b.id}">重命名</button>`}
         <button class="bookDelete" data-id="${b.id}">删除</button>
       </div>
     `).join("");
@@ -151,6 +171,7 @@ function showBookshelf() {
   bookshelf.style.display = "";
   reader.style.display = "none";
   store.style.display = "none";
+  settingsPage.style.display = "none";
   bookTitle.style.display = "none";
   hideChapterNav();
   setReadingControls("none");
@@ -159,6 +180,25 @@ function showBookshelf() {
   tocRoot.classList.remove("open");
   btnBack.textContent = "↩ 返回";
   btnBack.style.display = currentBook ? "" : "none";
+  if (typeof syncDownloadFab === "function") syncDownloadFab();
+}
+
+function showSettingsPage() {
+  const toolbar = document.getElementById("toolbar");
+  toolbar.classList.remove("store", "reading");
+  toolbar.classList.add("shelf");
+  toolbar.classList.toggle("has-recent", Boolean(currentBook));
+  bookshelf.style.display = "none";
+  store.style.display = "none";
+  reader.style.display = "none";
+  settingsPage.style.display = "";
+  bookTitle.style.display = "none";
+  hideChapterNav();
+  setReadingControls("none");
+  tocRoot.classList.remove("open");
+  btnBack.style.display = "none";
+  syncSettingsPage();
+  updateSettingsCacheUsage();
   if (typeof syncDownloadFab === "function") syncDownloadFab();
 }
 
@@ -171,6 +211,7 @@ function showStore() {
   bookshelf.style.display = "none";
   reader.style.display = "none";
   store.style.display = "";
+  settingsPage.style.display = "none";
   bookTitle.style.display = "none";
   hideChapterNav();
   setReadingControls("none");
@@ -555,7 +596,8 @@ function showDetailCoverEmpty() {
   storeDetailCover.innerHTML = `<span class="storeCoverEmpty">📖</span>`;
 }
 
-function showDetailCover(url) {
+function showDetailCover(url, token = storeDetailToken) {
+  if (token !== storeDetailToken) return;
   const raw = String(url || "");
   storeDetailCover.innerHTML = detailCoverLoadingHtml();
   if (!raw) {
@@ -563,6 +605,7 @@ function showDetailCover(url) {
     return;
   }
   const render = (cover) => {
+    if (token !== storeDetailToken) return;
     if (!cover) {
       showDetailCoverEmpty();
       return;
@@ -574,7 +617,13 @@ function showDetailCover(url) {
       <span class="storeCoverSpinner"></span>${image}`;
   };
   if (isHeicUrl(raw)) {
-    api.coverJpeg(raw).then(render).catch(() => showDetailCoverEmpty());
+    api.coverJpeg(raw)
+      .then((cover) => {
+        if (token === storeDetailToken) render(cover);
+      })
+      .catch(() => {
+        if (token === storeDetailToken) showDetailCoverEmpty();
+      });
   } else {
     render(raw);
   }
@@ -623,7 +672,7 @@ async function loadStorePreview(bookId, list, token) {
     text = stripChapterTitle(text, ch.title);
     parts.push(`<section class="previewChapter">
       <h4 class="previewChapterTitle">${esc(ch.title || `第 ${i + 1} 章`)}</h4>
-      <div class="previewChapterText">${esc(text || "（本章加载失败，可能需付费或会员）")}</div>
+      <div class="previewChapterText">${esc(text || "（本章加载失败，请稍后再重试）")}</div>
     </section>`);
     storePreviewList.innerHTML = parts.join("");
   }
@@ -681,6 +730,7 @@ async function openStoreDetail(bookId, score = "") {
       call(() => api.getBooks()),
       call(() => api.getStoreProgress(bookId)),
     ]);
+    if (token !== storeDetailToken) return;
     if (infoResult.status !== "fulfilled" || (infoResult.value && infoResult.value.error)) {
       throw new Error(
         infoResult.status === "rejected"
@@ -717,7 +767,7 @@ async function openStoreDetail(bookId, score = "") {
     updateStoreAbstractScroll();
     requestAnimationFrame(updateStoreAbstractScroll);
     setTimeout(updateStoreAbstractScroll, 80);
-    showDetailCover(info.cover);
+    showDetailCover(info.cover, token);
 
     const inShelf = Array.isArray(books) && books.some((b) => b.storeId === info.id);
     storeAddBtn.textContent = inShelf ? "已在书架" : "加入书架";
@@ -738,6 +788,7 @@ async function openStoreDetail(bookId, score = "") {
 
     loadStorePreview(bookId, storeChapters.slice(0, 2), token);
   } catch (e) {
+    if (token !== storeDetailToken) return;
     storeDetailStatus.textContent = "加载失败：" + (e.message || e);
   }
 }
@@ -764,13 +815,17 @@ function resolveOnlineResume(list, progress, fallbackChapter, fallbackPosition) 
 }
 
 async function startOnlineReading() {
-  if (!storeBook || !storeChapters.length) return;
-  const progress = await api.getStoreProgress(storeBook.id);
-  const resume = resolveOnlineResume(storeChapters, progress, 0, 0);
+  const book = storeBook;
+  const chapters = storeChapters;
+  const token = storeDetailToken;
+  if (!book || !chapters.length) return;
+  const progress = await api.getStoreProgress(book.id);
+  if (token !== storeDetailToken) return;
+  const resume = resolveOnlineResume(chapters, progress, 0, 0);
   await openOnlineReading({
-    storeId: storeBook.id,
-    name: storeBook.title || "未命名",
-    chapters: storeChapters,
+    storeId: book.id,
+    name: book.title || "未命名",
+    chapters,
     chapter: resume.chapter,
     position: resume.position,
     from: "store",
@@ -778,25 +833,30 @@ async function startOnlineReading() {
 }
 
 async function addStoreBookToShelf() {
-  if (!storeBook || storeAddBtn.disabled) return;
+  const book = storeBook;
+  const token = storeDetailToken;
+  if (!book || storeAddBtn.disabled) return;
   storeAddBtn.disabled = true;
-  const title = storeBook.title || "未命名";
+  const title = book.title || "未命名";
   const books = await api.getBooks();
+  if (token !== storeDetailToken) return;
   const sameOnline = Array.isArray(books)
-    ? books.filter((b) => b.storeId && b.storeId !== storeBook.id && b.name === title)
+    ? books.filter((b) => b.storeId && b.storeId !== book.id && b.name === title)
     : [];
   let replace = false;
   if (sameOnline.length) {
     const ok = await showConfirm(
       `书架中已有同名在线书「${title}」。\n\n替换会将它移出书架，但保留在线阅读进度。\n\n是否替换？`
     );
+    if (token !== storeDetailToken) return;
     if (!ok) {
       storeAddBtn.disabled = false;
       return;
     }
     replace = true;
   }
-  const res = await api.addStoreBook(storeBook.id, title, replace);
+  const res = await api.addStoreBook(book.id, title, replace);
+  if (token !== storeDetailToken) return;
   if (res && res.error) {
     storeDetailStatus.textContent = "加入书架失败：" + res.error;
     storeAddBtn.disabled = false;
@@ -812,10 +872,15 @@ function safeFileName(name) {
 }
 
 const downloadQueue = [];
+const downloadHistory = [];
+let downloadTab = "queue";
 let downloadJobSeq = 0;
 let downloadActiveJob = null;
 let downloadRenderScheduled = false;
+const DOWNLOAD_BATCH_SIZE = 10;
+const SINGLE_RETRY_COUNT = 2;
 const DOWNLOAD_META_KEY = "novelreader.downloadQueue.v1";
+const DOWNLOAD_HISTORY_KEY = "novelreader.downloadHistory.v1";
 const DOWNLOAD_DB_NAME = "novelreader-downloads";
 let downloadDbPromise = null;
 let downloadRequestAt = 0;
@@ -856,9 +921,6 @@ async function persistChapterText(job, index, text) {
     job.storage = "indexeddb";
     return true;
   } catch (error) {
-    job.texts = job.texts || [];
-    job.texts[index] = text;
-    job.storage = "memory";
     return false;
   }
 }
@@ -888,60 +950,181 @@ async function removeJobText(job) {
       tx.onerror = resolve;
     });
   } catch (error) { }
+  job.texts = [];
+}
+
+async function clearDownloadChapterStore() {
+  try {
+    const db = await openDownloadDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction("chapters", "readwrite");
+      tx.objectStore("chapters").clear();
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch (error) { }
+}
+
+function serializeDownloadJob(job) {
+  return {
+    id: job.id,
+    bookId: job.bookId,
+    title: job.title,
+    author: job.author,
+    chapters: job.chapters,
+    done: job.done,
+    failed: [...job.failed],
+    pending: job.pending,
+    status: job.status === "running" || job.status === "queued" ? "paused" : job.status,
+    saveStatus: job.saveStatus,
+    limit: job.limit || 2,
+    storage: job.storage || "indexeddb",
+    deviceRotations: job.deviceRotations || 0,
+    lastDeviceRotate: job.lastDeviceRotate || 0,
+    cacheDeleted: !!job.cacheDeleted
+  };
 }
 
 function saveDownloadMeta() {
   try {
-    const data = downloadQueue.map((job) => ({
-      id: job.id,
-      bookId: job.bookId,
-      title: job.title,
-      author: job.author,
-      chapters: job.chapters,
-      done: job.done,
-      failed: [...job.failed],
-      pending: job.pending,
-      status: job.status === "running" || job.status === "queued" ? "paused" : job.status,
-      saveStatus: job.saveStatus,
-      limit: job.limit || 2,
-      storage: job.storage || "indexeddb",
-      deviceRotations: job.deviceRotations || 0,
-      lastDeviceRotate: job.lastDeviceRotate || 0
-    }));
-    localStorage.setItem(DOWNLOAD_META_KEY, JSON.stringify(data));
+    localStorage.setItem(
+      DOWNLOAD_META_KEY,
+      JSON.stringify(downloadQueue.map(serializeDownloadJob))
+    );
+    localStorage.setItem(
+      DOWNLOAD_HISTORY_KEY,
+      JSON.stringify(downloadHistory.map(serializeDownloadJob))
+    );
   } catch (error) { }
 }
 
+function normalizeDownloadJob(item) {
+  return {
+    ...item,
+    texts: [],
+    failed: new Set(item.failed || []),
+    pending: Array.isArray(item.pending) ? item.pending : [],
+    status: item.status === "running" || item.status === "queued" ? "paused" : item.status,
+    paused: item.status === "paused",
+    cancelled: false,
+    saveStatus: item.saveStatus || "",
+    limit: item.limit || 2,
+    deviceRotations: item.deviceRotations || 0,
+    lastDeviceRotate: item.lastDeviceRotate || 0,
+    emptyBatches: 0,
+    cacheDeleted: !!item.cacheDeleted,
+    deleted: false
+  };
+}
+
+async function getStoredChapterIndices(job) {
+  const db = await openDownloadDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction("chapters", "readonly");
+    const store = tx.objectStore("chapters");
+    const range = typeof IDBKeyRange !== "undefined"
+      ? IDBKeyRange.bound(`${job.id}:`, `${job.id}:\uffff`)
+      : undefined;
+    const request = store.openCursor(range);
+    const indices = new Set();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(indices);
+        return;
+      }
+      const key = String(cursor.key);
+      if (key.startsWith(`${job.id}:`)) {
+        const index = Number(key.slice(job.id.length + 1));
+        if (Number.isInteger(index) && index >= 0 && index < job.chapters.length && cursor.value) {
+          indices.add(index);
+        }
+      }
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error || new Error("读取下载缓存失败"));
+    tx.onerror = () => reject(tx.error || new Error("读取下载缓存失败"));
+  });
+}
+
+async function reconcileDownloadJob(job) {
+  if (job.cacheDeleted) return;
+  const stored = await getStoredChapterIndices(job);
+  const failed = new Set();
+  const pending = [];
+  for (let index = 0; index < job.chapters.length; index++) {
+    if (stored.has(index)) continue;
+    if (job.failed.has(index)) failed.add(index);
+    else pending.push(index);
+  }
+  job.done = stored.size;
+  job.failed = failed;
+  job.pending = pending;
+  if (pending.length) {
+    job.status = "paused";
+    job.paused = true;
+    job.saveStatus = "已恢复未完成状态，请继续下载";
+  } else if (failed.size) {
+    job.status = "partial";
+    job.paused = false;
+  } else {
+    job.status = "done";
+    job.paused = false;
+  }
+  job.storage = "indexeddb";
+}
+
 async function loadPersistedDownloads() {
-  let data = [];
+  let queueData = [];
+  let historyData = [];
   try {
-    data = JSON.parse(localStorage.getItem(DOWNLOAD_META_KEY) || "[]");
-  } catch (error) {
-    return;
-  }
-  if (!Array.isArray(data) || !data.length) return;
-  for (const item of data) {
+    queueData = JSON.parse(localStorage.getItem(DOWNLOAD_META_KEY) || "[]");
+  } catch (error) { }
+  try {
+    historyData = JSON.parse(localStorage.getItem(DOWNLOAD_HISTORY_KEY) || "[]");
+  } catch (error) { }
+  if (!Array.isArray(queueData)) queueData = [];
+  if (!Array.isArray(historyData)) historyData = [];
+
+  const historyIds = new Set();
+  for (const item of historyData) {
     if (!item || !item.id || !Array.isArray(item.chapters)) continue;
-    downloadQueue.push({
-      ...item,
-      texts: [],
-      failed: new Set(item.failed || []),
-      pending: Array.isArray(item.pending) ? item.pending : [],
-      status: item.status === "running" || item.status === "queued" ? "paused" : item.status,
-      paused: item.status === "paused",
-      cancelled: false,
-      saveStatus: item.saveStatus || "",
-      limit: item.limit || 2,
-      deviceRotations: item.deviceRotations || 0,
-      lastDeviceRotate: item.lastDeviceRotate || 0,
-      emptyBatches: 0
-    });
+    if (historyIds.has(item.id)) continue;
+    const job = normalizeDownloadJob(item);
+    downloadHistory.push(job);
+    historyIds.add(job.id);
   }
+
+  // 已完成任务只在下次启动时归入历史；先核对 IndexedDB，缺章的任务不能算完成。
+  for (const item of queueData) {
+    if (!item || !item.id || !Array.isArray(item.chapters)) continue;
+    const job = normalizeDownloadJob(item);
+    if (historyIds.has(job.id)) continue;
+    if (downloadQueue.some((queued) => queued.id === job.id)) continue;
+    let reconciled = true;
+    try {
+      await reconcileDownloadJob(job);
+    } catch (error) {
+      reconciled = false;
+      job.saveStatus = "无法读取下载缓存";
+      if (job.status === "done") {
+        job.status = "paused";
+        job.paused = true;
+      }
+    }
+    if (reconciled && job.status === "done" && !job.failed.size && !job.pending.length) {
+      downloadHistory.push(job);
+      historyIds.add(job.id);
+      continue;
+    }
+    downloadQueue.push(job);
+  }
+
+  if (!downloadQueue.length && downloadHistory.length) downloadTab = "history";
   renderDownloadPanel();
   syncDownloadFab();
   saveDownloadMeta();
 }
-
 
 function ensureDownloadUi() {
   if (document.getElementById("downloadFab")) return;
@@ -949,7 +1132,7 @@ function ensureDownloadUi() {
   fab.id = "downloadFab";
   fab.className = "downloadFab";
   fab.type = "button";
-  fab.title = "下载队列";
+  fab.title = "下载列表";
   fab.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4.5-4.5M12 14l-4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="downloadBadge" id="downloadBadge"></span>`;
 
   const panel = document.createElement("div");
@@ -957,28 +1140,43 @@ function ensureDownloadUi() {
   panel.className = "downloadPanel";
   panel.innerHTML = `
     <div class="downloadPanelHead">
-      <strong>下载队列</strong>
+      <strong>下载列表</strong>
       <button type="button" id="downloadPanelClose" aria-label="关闭">×</button>
     </div>
+    <div class="downloadTabs" id="downloadTabs"></div>
     <div class="downloadList" id="downloadList"></div>`;
 
   document.body.appendChild(fab);
   document.body.appendChild(panel);
+  document.addEventListener("pointerdown", (event) => {
+    if (!panel.classList.contains("show")) return;
+    if (panel.contains(event.target) || fab.contains(event.target)) return;
+    panel.classList.remove("show");
+  });
   fab.addEventListener("click", () => {
     panel.classList.toggle("show");
     renderDownloadPanel();
   });
   panel.querySelector("#downloadPanelClose").addEventListener("click", () => panel.classList.remove("show"));
+  panel.querySelector("#downloadTabs").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-download-tab]");
+    if (!button) return;
+    downloadTab = button.dataset.downloadTab;
+    renderDownloadPanel();
+  });
   panel.querySelector("#downloadList").addEventListener("click", (event) => {
     const button = event.target.closest("[data-download-action]");
     if (!button) return;
-    const job = downloadQueue.find((item) => item.id === button.dataset.jobId);
+    const job = downloadQueue.find((item) => item.id === button.dataset.jobId)
+      || downloadHistory.find((item) => item.id === button.dataset.jobId);
     if (!job) return;
     const action = button.dataset.downloadAction;
     if (action === "pause") pauseDownloadJob(job);
     else if (action === "resume") resumeDownloadJob(job);
     else if (action === "cancel") cancelDownloadJob(job);
+    else if (action === "delete") cancelDownloadJob(job);
     else if (action === "retry") retryFailedDownload(job);
+    else if (action === "delete-history") deleteDownloadRecord(job);
     else if (action === "save") saveDownloadJob(job);
   });
 }
@@ -1032,6 +1230,7 @@ function enqueueStoreDownload() {
     limit: 2,
     saveStatus: ""
   };
+  downloadTab = "queue";
   downloadQueue.push(job);
   saveDownloadMeta();
   document.getElementById("downloadPanel").classList.add("show");
@@ -1058,30 +1257,75 @@ function scheduleDownloadQueue() {
     });
 }
 
-async function fetchDownloadChapter(job, chapter) {
+async function fetchDownloadBatch(job, indices) {
   let rateLimited = false;
+  const itemIds = indices.map((index) => job.chapters[index].itemId);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await downloadRequestGate();
-      const request = api.storeDownloadContents(job.bookId, [chapter.itemId]);
+      const request = api.storeDownloadContents(job.bookId, itemIds);
       const result = await Promise.race([
         request,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("请求超时")), 15000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error("请求超时")), 30000))
       ]);
       if (result && result.error) {
-        if (/响应解析失败|EOF|空章节|请求超时/.test(result.error)) rateLimited = true;
-        throw new Error(result.error);
+        const message = String(result.error);
+        if (message.includes("101005")) {
+          return {
+            results: indices.map((index) => ({ index, text: "", rateLimited: false })),
+            rateLimited: false
+          };
+        }
+        if (/101014|响应解析失败|EOF|空章节|请求超时|批量正文接口返回空响应/.test(message)) rateLimited = true;
+        throw new Error(message);
       }
-      const text = result && result[chapter.itemId];
-      if (text) return { text, rateLimited: false };
-      rateLimited = true;
-      throw new Error("空章节");
+      return {
+        results: indices.map((index) => {
+          const text = (result && result[job.chapters[index].itemId]) || "";
+          return { index, text, rateLimited: false };
+        }),
+        rateLimited: false
+      };
     } catch (error) {
-      if (/响应解析失败|EOF|请求超时/.test(error.message || "")) rateLimited = true;
+      const message = String((error && error.message) || error || "");
+      if (message.includes("101005")) {
+        return {
+          results: indices.map((index) => ({ index, text: "", rateLimited: false })),
+          rateLimited: false
+        };
+      }
+      if (/101014|响应解析失败|EOF|空章节|请求超时|批量正文接口返回空响应/.test(message)) rateLimited = true;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
     }
   }
-  return { text: "", rateLimited };
+  return {
+    results: indices.map((index) => ({ index, text: "", rateLimited })),
+    rateLimited
+  };
+}
+
+async function retryDownloadChapter(job, index) {
+  const itemId = job.chapters[index].itemId;
+  for (let attempt = 0; attempt < SINGLE_RETRY_COUNT; attempt++) {
+    try {
+      await downloadRequestGate();
+      const result = await Promise.race([
+        api.storeDownloadChapter(job.bookId, itemId),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("请求超时")), 20000))
+      ]);
+      if (result && result.error) {
+        throw new Error(result.error);
+      }
+      if (typeof result === "string" && result) return result;
+      if (result && result[itemId]) return result[itemId];
+    } catch (error) {
+      // 单章重试只用于失败的章节，失败满次数后由上层标记失败。
+    }
+    if (attempt + 1 < SINGLE_RETRY_COUNT) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+  return "";
 }
 
 async function rotateDownloadDevice(job) {
@@ -1114,33 +1358,69 @@ async function runDownloadJob(job) {
   let successStreak = 0;
   let failedBatches = 0;
   while (job.pending.length && !job.cancelled && !job.paused) {
-    const batchSize = Math.max(1, Math.min(job.limit || 2, job.pending.length));
-    const batch = job.pending.splice(0, batchSize);
-    const results = await Promise.all(batch.map(async (index) => {
-      const chapter = job.chapters[index];
-      const result = await fetchDownloadChapter(job, chapter);
-      if (result.text) await persistChapterText(job, index, result.text);
-      return { index, ...result };
+    const batchConcurrency = Math.max(
+      1,
+      Math.min(job.limit || 2, 3, Math.ceil(job.pending.length / DOWNLOAD_BATCH_SIZE))
+    );
+    const groups = [];
+    const pendingSnapshot = job.pending.slice();
+    for (let i = 0; i < batchConcurrency; i++) {
+      const group = pendingSnapshot.slice(i * DOWNLOAD_BATCH_SIZE, (i + 1) * DOWNLOAD_BATCH_SIZE);
+      if (group.length) groups.push(group);
+    }
+    const batchResults = await Promise.all(groups.map(async (indices) => {
+      const batchResult = await fetchDownloadBatch(job, indices);
+      for (const result of batchResult.results) {
+        if (result.text && !job.deleted) {
+          const stored = await persistChapterText(job, result.index, result.text);
+          result.persisted = stored;
+          if (!stored) result.persistError = "缓存写入失败";
+        }
+      }
+      return batchResult;
     }));
 
     if (job.cancelled) break;
+    for (const batchResult of batchResults) {
+      for (const result of batchResult.results) {
+        if (!result.text && !result.rateLimited && !job.deleted) {
+          const text = await retryDownloadChapter(job, result.index);
+          if (text && !job.deleted) {
+            result.text = text;
+            const stored = await persistChapterText(job, result.index, text);
+            result.persisted = stored;
+            if (!stored) result.persistError = "缓存写入失败";
+          }
+        }
+      }
+    }
+    if (job.cancelled) break;
     let failures = 0;
     let rateLimited = 0;
-    for (const result of results) {
-      if (result.text) {
-        job.done += 1;
-        job.failed.delete(result.index);
-      } else if (result.rateLimited) {
-        rateLimited += 1;
-        job.pending.push(result.index);
-      } else {
-        job.failed.add(result.index);
-        failures += 1;
+    let totalResults = 0;
+    const resolvedIndices = new Set();
+    for (const batchResult of batchResults) {
+      for (const result of batchResult.results) {
+        totalResults += 1;
+        if (result.text && result.persisted) {
+          job.done += 1;
+          job.failed.delete(result.index);
+          resolvedIndices.add(result.index);
+        } else if (result.rateLimited) {
+          rateLimited += 1;
+        } else {
+          job.failed.add(result.index);
+          failures += 1;
+          resolvedIndices.add(result.index);
+        }
       }
+    }
+    if (resolvedIndices.size) {
+      job.pending = job.pending.filter((index) => !resolvedIndices.has(index));
     }
     if (rateLimited) {
       job.emptyBatches = (job.emptyBatches || 0) + 1;
-      job.limit = Math.max(2, (job.limit || 2) - 1);
+      job.limit = Math.max(1, (job.limit || 2) - 1);
       successStreak = 0;
       job.saveStatus = "接口限流，暂停 30 秒";
       renderDownloadPanel();
@@ -1160,9 +1440,9 @@ async function runDownloadJob(job) {
       }
       failedBatches = 0;
     } else if (failures) {
-      job.limit = Math.max(2, (job.limit || 2) - 1);
+      job.limit = Math.max(1, (job.limit || 2) - 1);
       successStreak = 0;
-      failedBatches = failures === results.length ? failedBatches + 1 : 0;
+      failedBatches = failures === totalResults ? failedBatches + 1 : 0;
       if (failedBatches >= 3) {
         job.paused = true;
         job.status = "paused";
@@ -1199,6 +1479,20 @@ async function runDownloadJob(job) {
   syncDownloadFab();
 }
 
+function pauseDownloadsForShutdown() {
+  const jobs = new Set(downloadQueue);
+  if (downloadActiveJob) jobs.add(downloadActiveJob);
+  for (const job of jobs) {
+    if (job.status === "running" || job.status === "queued") {
+      job.paused = true;
+      job.cancelled = false;
+      job.status = "paused";
+      job.saveStatus = "程序退出，已暂停";
+    }
+  }
+  saveDownloadMeta();
+}
+
 function pauseDownloadJob(job) {
   if (job.status !== "running" && job.status !== "queued") return;
   job.paused = true;
@@ -1220,13 +1514,17 @@ function resumeDownloadJob(job) {
   scheduleDownloadQueue();
 }
 
-function cancelDownloadJob(job) {
-  if (job.status !== "queued" && job.status !== "running" && job.status !== "paused") return;
+async function cancelDownloadJob(job) {
+  if (!["queued", "running", "paused", "partial", "done"].includes(job.status)) return;
   job.cancelled = true;
   job.paused = false;
   job.pending = [];
+  job.deleted = true;
   job.status = "cancelled";
   job.saveStatus = "已取消";
+  const index = downloadQueue.indexOf(job);
+  if (index >= 0) downloadQueue.splice(index, 1);
+  await removeJobText(job);
   saveDownloadMeta();
   renderDownloadPanel();
   syncDownloadFab();
@@ -1234,7 +1532,7 @@ function cancelDownloadJob(job) {
 
 function retryFailedDownload(job) {
   if (!job.failed.size || job.status === "running" || job.status === "queued") return;
-  job.pending = [...job.failed];
+  job.pending = [...new Set([...job.pending, ...job.failed])];
   job.failed.clear();
   job.cancelled = false;
   job.paused = false;
@@ -1250,13 +1548,31 @@ async function buildDownloadText(job) {
   let text = `${job.title}\n`;
   if (job.author) text += `author: ${job.author}\n`;
   text += "\n";
+  const missing = [];
   for (let index = 0; index < job.chapters.length; index++) {
     const chapter = job.chapters[index];
     const chapterText = await readChapterText(job, index);
-    if (!chapterText) continue;
+    if (!chapterText) {
+      missing.push(index);
+      continue;
+    }
     text += `\n${chapter.title}\n\n${stripChapterTitle(stripLeadingCss(chapterText), chapter.title)}\n`;
   }
-  return text;
+  return { text, missing };
+}
+
+async function deleteDownloadRecord(job) {
+  if (!job) return;
+  const confirmed = await showConfirm(`确定删除历史记录《${job.title}》吗？这会同时删除缓存，且无法恢复。`);
+  if (!confirmed) return;
+  await removeJobText(job);
+  job.cacheDeleted = true;
+  job.storage = "deleted";
+  const index = downloadHistory.indexOf(job);
+  if (index >= 0) downloadHistory.splice(index, 1);
+  saveDownloadMeta();
+  renderDownloadPanel();
+  syncDownloadFab();
 }
 
 async function saveDownloadJob(job) {
@@ -1265,16 +1581,39 @@ async function saveDownloadJob(job) {
     renderDownloadPanel();
     return;
   }
-  const text = await buildDownloadText(job);
+  if (job.cacheDeleted) {
+    job.saveStatus = "缓存已删除，无法保存";
+    renderDownloadPanel();
+    return;
+  }
+  const { text, missing } = await buildDownloadText(job);
+  if (missing.length) {
+    if (job.status === "done") {
+      for (const index of missing) job.failed.add(index);
+      job.status = "partial";
+      job.paused = false;
+      job.saveStatus = `保存失败：缺少 ${missing.length} 章`;
+      saveDownloadMeta();
+      renderDownloadPanel();
+      return;
+    }
+    const proceed = await showConfirm(`当前缺少 ${missing.length} 章，仍要保存已下载部分吗？`);
+    if (!proceed) {
+      job.saveStatus = "已取消保存";
+      renderDownloadPanel();
+      return;
+    }
+  }
   const fileName = safeFileName(job.title) + ".txt";
   const isTauri = !!(window.__TAURI__ || window.__TAURI_INTERNALS__);
   job.saveStatus = "正在保存…";
   renderDownloadPanel();
+  const missingSuffix = missing.length ? `（缺少 ${missing.length} 章）` : "";
   if (isTauri) {
     const result = await api.saveTxtDialog(fileName, text);
     if (result && result.error) job.saveStatus = `保存失败：${result.error}`;
     else if (result === null || result === undefined) job.saveStatus = "已取消保存";
-    else job.saveStatus = `已保存：${result}`;
+    else job.saveStatus = `已保存：${result}${missingSuffix}`;
   } else {
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const link = document.createElement("a");
@@ -1282,7 +1621,7 @@ async function saveDownloadJob(job) {
     link.download = fileName;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 5000);
-    job.saveStatus = `已导出：${fileName}`;
+    job.saveStatus = `已导出：${fileName}${missingSuffix}`;
   }
   renderDownloadPanel();
 }
@@ -1297,56 +1636,91 @@ function scheduleDownloadRender() {
   });
 }
 
-function renderDownloadPanel() {
-  ensureDownloadUi();
-  const list = document.getElementById("downloadList");
-  if (!downloadQueue.length) {
-    list.innerHTML = `<div class="downloadEmpty">暂无下载任务</div>`;
-    return;
-  }
-  list.innerHTML = downloadQueue.map((job) => {
-    const total = job.chapters.length;
-    const percent = total ? Math.min(100, Math.round((job.done / total) * 100)) : 0;
-    const statusText = job.status === "done"
-      ? "已完成"
-      : job.status === "partial"
-        ? `部分完成（${job.failed.size} 章失败）`
-        : job.status === "cancelled"
-          ? "已取消"
-          : job.status === "paused"
-            ? "已暂停"
-            : job.status === "queued"
-              ? "等待中"
-              : "下载中";
-    const actions = [];
-    if (job.status === "running" || job.status === "queued") {
-      actions.push(`<button type="button" data-download-action="pause" data-job-id="${job.id}" title="暂停">||</button>`);
-      actions.push(`<button type="button" data-download-action="cancel" data-job-id="${job.id}">取消</button>`);
-    }
-    if (job.status === "paused") {
-      actions.push(`<button type="button" data-download-action="resume" data-job-id="${job.id}" title="继续">▶</button>`);
-      actions.push(`<button type="button" data-download-action="cancel" data-job-id="${job.id}">取消</button>`);
-    }
-    if (job.failed.size && job.status !== "running" && job.status !== "queued") {
+function downloadStatusText(job) {
+  if (job.status === "done") return "已完成";
+  if (job.status === "partial") return `部分完成（${job.failed.size} 章失败）`;
+  if (job.status === "cancelled") return "已取消";
+  if (job.status === "paused") return "已暂停";
+  if (job.status === "queued") return "等待中";
+  return "下载中";
+}
+
+function renderQueueRow(job) {
+  const total = job.chapters.length;
+  const percent = total ? Math.min(100, Math.round((job.done / total) * 100)) : 0;
+  const actions = [];
+  if (job.status === "running" || job.status === "queued") {
+    actions.push(`<button type="button" data-download-action="pause" data-job-id="${job.id}">暂停</button>`);
+    actions.push(`<button type="button" data-download-action="cancel" data-job-id="${job.id}">取消</button>`);
+  } else if (job.status === "paused") {
+    actions.push(`<button type="button" data-download-action="resume" data-job-id="${job.id}">继续</button>`);
+    actions.push(`<button type="button" data-download-action="cancel" data-job-id="${job.id}">取消</button>`);
+  } else if (job.status === "partial") {
+    if (job.failed.size) {
       actions.push(`<button type="button" data-download-action="retry" data-job-id="${job.id}">重试失败</button>`);
     }
     if (job.done) {
       actions.push(`<button type="button" data-download-action="save" data-job-id="${job.id}">保存</button>`);
     }
-    return `<div class="downloadJob">
-      <div class="downloadJobTop">
-        <span class="downloadJobTitle">${esc(job.title)}</span>
-        <span class="downloadJobStatus">${statusText}</span>
-      </div>
+    actions.push(`<button type="button" data-download-action="cancel" data-job-id="${job.id}">取消</button>`);
+  } else if (job.status === "done") {
+    actions.push(`<button type="button" data-download-action="delete" data-job-id="${job.id}">删除</button>`);
+    if (job.done) {
+      actions.push(`<button type="button" data-download-action="save" data-job-id="${job.id}">保存</button>`);
+    }
+  }
+  return `<div class="downloadJob">
+    <div class="downloadJobMain">
+      <div class="downloadJobTitle">${esc(job.title)}</div>
       <div class="downloadProgress"><span style="width:${percent}%"></span></div>
-      <div class="downloadJobMeta">
-        <span>${job.done} / ${total} 章 · 并发 ${job.limit || 2}</span>
-        <span>${percent}%</span>
-      </div>
+      <div class="downloadJobMeta"><span>${job.done} / ${total} 章 ${downloadStatusText(job)}</span></div>
       ${job.saveStatus ? `<div class="downloadSaveStatus">${esc(job.saveStatus)}</div>` : ""}
-      <div class="downloadJobActions">${actions.join("")}</div>
-    </div>`;
-  }).join("");
+    </div>
+    <div class="downloadJobActions">${actions.join("")}</div>
+  </div>`;
+}
+
+function renderHistoryRow(job) {
+  const total = job.chapters.length;
+  const statusText = job.cacheDeleted ? "缓存已删除" : "已完成";
+  const actions = [
+    `<button type="button" data-download-action="delete-history" data-job-id="${job.id}">删除</button>`,
+    `<button type="button" data-download-action="save" data-job-id="${job.id}"${job.cacheDeleted ? " disabled" : ""}>保存</button>`
+  ];
+  return `<div class="downloadJob downloadHistoryJob">
+    <div class="downloadJobMain">
+      <div class="downloadJobTitle">${esc(job.title)}</div>
+      <div class="downloadJobMeta"><span>总${total}章 ${statusText}</span></div>
+      ${job.saveStatus ? `<div class="downloadSaveStatus">${esc(job.saveStatus)}</div>` : ""}
+    </div>
+    <div class="downloadJobActions">${actions.join("")}</div>
+  </div>`;
+}
+
+function renderDownloadPanel() {
+  ensureDownloadUi();
+  const tabs = document.getElementById("downloadTabs");
+  const list = document.getElementById("downloadList");
+  const previousTab = list.dataset.tab;
+  // 下载队列在前、历史记录在后；两个栏目通过标签切换，不混在一起显示。
+  tabs.innerHTML = `
+    <button type="button" class="downloadTab${downloadTab === "queue" ? " active" : ""}" data-download-tab="queue">下载队列 <span>${downloadQueue.length}</span></button>
+    <button type="button" class="downloadTab${downloadTab === "history" ? " active" : ""}" data-download-tab="history">历史记录 <span>${downloadHistory.length}</span></button>`;
+  if (downloadTab === "history") {
+    list.innerHTML = downloadHistory.length
+      ? downloadHistory.map(renderHistoryRow).join("")
+      : `<div class="downloadEmpty">暂无历史记录</div>`;
+  } else {
+    list.innerHTML = downloadQueue.length
+      ? downloadQueue.map(renderQueueRow).join("")
+      : `<div class="downloadEmpty">暂无下载任务</div>`;
+  }
+  list.dataset.tab = downloadTab;
+  if (previousTab && previousTab !== downloadTab) {
+    list.classList.remove("downloadSwitch");
+    void list.offsetWidth;
+    list.classList.add("downloadSwitch");
+  }
 }
 
 function clearOnlineChapterState() {
@@ -1445,7 +1819,7 @@ async function loadOnlineChapter(itemId) {
   if (onlineChapterCache.has(itemId)) return onlineChapterCache.get(itemId);
   await ensureOnlineChapters([itemId]);
   if (onlineChapterCache.has(itemId)) return onlineChapterCache.get(itemId);
-  return "（本章加载失败，可能需付费或会员）";
+  return "（本章加载失败，请稍后再重试）";
 }
 
 // 番茄正文开头常自带一行章节标题，和阅读器标题重复，去掉第一行。
@@ -1470,7 +1844,8 @@ function stripChapterTitle(text, title) {
   const nf = norm(first);
   const nt = norm(t);
   if (!nf) return text;
-  if (nf === nt || (nt.length >= 2 && nf.startsWith(nt)) || (nt.length >= 4 && nt.startsWith(nf))) {
+  if (nf === nt) {
+    if (nl === -1) return "";
     return clean.slice(nl + 1).replace(/^\s*\n/, "");
   }
   return text;
@@ -1763,7 +2138,7 @@ async function openBook(bookId) {
 
 // ===== 保存 =====
 async function saveProgress() {
-  if (!currentBook) return;
+  if (!currentBook || reader.style.display === "none") return;
   const area = document.getElementById("contentArea");
   const ratio = area.scrollHeight > area.clientHeight
     ? area.scrollTop / (area.scrollHeight - area.clientHeight) : 0;
@@ -1787,20 +2162,34 @@ async function saveProgress() {
   }
 }
 
+let _settingsSaveErrorShownAt = 0;
 async function saveGlobalSettings() {
-  const payload = { theme: currentTheme, fontSize, lineHeight };
+  const payload = { theme: currentTheme, fontSize, lineHeight, autoCheckUpdates };
   // 从书城直接在线阅读时不改写“上次打开的书”
   if (currentBook && !(onlineReading && onlineReading.from === "store")) {
     payload.lastBookId = currentBook.id;
   }
-  await api.saveSettings(payload);
+  let result;
+  try {
+    result = await api.saveSettings(payload);
+  } catch (error) {
+    result = { error: error && error.message ? error.message : String(error) };
+  }
+  if (result && result.error) {
+    const now = Date.now();
+    if (now - _settingsSaveErrorShownAt > 60000) {
+      _settingsSaveErrorShownAt = now;
+      await showAlert(`保存设置失败：${result.error}\n\n当前设置已应用，但重启后可能恢复。`);
+    }
+    return;
+  }
 }
 
 // ===== 滚动时防抖保存阅读位置 =====
 // 崩溃或直接关窗时，最多丢失约 1 秒的滚动进度
 let _scrollSaveTimer = null;
 document.getElementById("contentArea").addEventListener("scroll", () => {
-  if (!currentBook) return;
+  if (!currentBook || reader.style.display === "none") return;
   clearTimeout(_scrollSaveTimer);
   _scrollSaveTimer = setTimeout(saveProgress, 800);
 });
@@ -1812,6 +2201,7 @@ function showReader() {
   toolbar.classList.add("reading");
   bookshelf.style.display = "none";
   store.style.display = "none";
+  settingsPage.style.display = "none";
   reader.style.display = "";
   reader.classList.add("hidden-placeholder");
   showChapterNav();
@@ -2059,6 +2449,8 @@ function applyTheme(t) {
   btnTheme.textContent = label;
   const settingsTheme = document.getElementById("settingsTheme");
   if (settingsTheme) settingsTheme.textContent = label;
+  const pageTheme = document.getElementById("settingsPageTheme");
+  if (pageTheme) pageTheme.textContent = label;
   // 同步原生 Windows 标题栏和 WebView 背景
   try {
     const raw = window.__TAURI__ || window.__TAURI_INTERNALS__;
@@ -2083,10 +2475,18 @@ function applyFontSize(size) {
   [...fontSizeMenu.children].forEach(li => {
     li.classList.toggle("active", parseInt(li.dataset.value) === size);
   });
+  const pageValue = document.getElementById("settingsPageFontVal");
+  if (pageValue) pageValue.textContent = size;
+  const pageMenu = document.getElementById("settingsPageFontMenu");
+  if (pageMenu) {
+    [...pageMenu.children].forEach(li => {
+      li.classList.toggle("active", parseInt(li.dataset.value) === size);
+    });
+  }
 }
 
 // ===== 行间距 =====
-const LINE_HEIGHTS = [1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.2, 3.4, 3.6, 3.8, 4.0];
+const LINE_HEIGHTS = [1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0, 3.2, 3.4, 3.6, 3.8, 4.0];
 
 function applyLineHeight(h) {
   lineHeight = h;
@@ -2095,6 +2495,28 @@ function applyLineHeight(h) {
   [...lineHeightMenu.children].forEach(li => {
     li.classList.toggle("active", parseFloat(li.dataset.value) === h);
   });
+  const pageValue = document.getElementById("settingsPageLineVal");
+  if (pageValue) pageValue.textContent = h.toFixed(1);
+  const pageMenu = document.getElementById("settingsPageLineMenu");
+  if (pageMenu) {
+    [...pageMenu.children].forEach(li => {
+      li.classList.toggle("active", parseFloat(li.dataset.value) === h);
+    });
+  }
+}
+
+function syncSettingsPage() {
+  const fontVal = document.getElementById("settingsPageFontVal");
+  if (fontVal) fontVal.textContent = fontSize;
+  const lineVal = document.getElementById("settingsPageLineVal");
+  if (lineVal) lineVal.textContent = lineHeight.toFixed(1);
+  const themeBtn = document.getElementById("settingsPageTheme");
+  if (themeBtn) themeBtn.textContent = currentTheme === "night" ? "☀️ 日间模式" : "🌙 夜间模式";
+  const auto = document.getElementById("settingsAutoCheck");
+  if (auto) auto.checked = autoCheckUpdates;
+  const version = document.getElementById("settingsVersion");
+  if (version) version.textContent = appVersion;
+  if (typeof renderUpdateState === "function") renderUpdateState();
 }
 
 // ===== 下拉框通用逻辑 =====
@@ -2303,6 +2725,7 @@ function updateSettingsDisplay() {
   document.querySelectorAll("#settingsFontMenu li").forEach(li => {
     li.classList.toggle("active", parseInt(li.dataset.value) === fontSize);
   });
+  syncSettingsPage();
 }
 
 // 设置面板行间距
@@ -2372,6 +2795,186 @@ document.addEventListener("click", (e) => {
   if (settingsPanel.style.display !== "none" && !settingsPanel.contains(e.target) && e.target !== btnSettings) {
     settingsPanel.style.display = "none";
   }
+});
+
+// ===== 设置页面 =====
+const GITHUB_REPO = "wang-lgss/NovelReader";
+const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
+const GITHUB_RELEASE_URL = `${GITHUB_REPO_URL}/releases/latest`;
+
+function formatStorageSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+async function updateSettingsCacheUsage() {
+  const el = document.getElementById("settingsCacheUsage");
+  if (!el) return;
+  try {
+    if (!navigator.storage || !navigator.storage.estimate) {
+      el.textContent = "未知";
+      return;
+    }
+    const estimate = await navigator.storage.estimate();
+    el.textContent = formatStorageSize(Number(estimate.usage || 0));
+  } catch (error) {
+    el.textContent = "未知";
+  }
+}
+
+async function clearAllDownloadCache() {
+  const confirmed = await showConfirm("确定删除所有下载缓存、下载队列和历史记录吗？\n不会删除书架、阅读进度和设置。");
+  if (!confirmed) return;
+  if (downloadActiveJob) {
+    downloadActiveJob.cancelled = true;
+    downloadActiveJob.deleted = true;
+    downloadActiveJob.pending = [];
+  }
+  downloadQueue.length = 0;
+  downloadHistory.length = 0;
+  downloadTab = "queue";
+  saveDownloadMeta();
+  await clearDownloadChapterStore();
+  renderDownloadPanel();
+  syncDownloadFab();
+  await updateSettingsCacheUsage();
+  await showAlert("已删除所有下载缓存");
+}
+
+function compareVersions(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(/[.+-]/);
+  const pb = String(b || "").replace(/^v/i, "").split(/[.+-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const na = parseInt(pa[i] || "0", 10) || 0;
+    const nb = parseInt(pb[i] || "0", 10) || 0;
+    if (na > nb) return 1;
+    if (na < nb) return -1;
+  }
+  return 0;
+}
+
+function renderUpdateState() {
+  const status = document.getElementById("settingsUpdateStatus");
+  const openButton = document.getElementById("settingsOpenUpdate");
+  if (!status || !openButton) return;
+  if (!updateInfo) {
+    status.textContent = "";
+    openButton.style.display = "none";
+    return;
+  }
+  if (updateInfo.hasUpdate) {
+    status.textContent = `发现新版本 ${updateInfo.latest}`;
+    openButton.style.display = "";
+  } else {
+    status.textContent = "当前已是最新版本";
+    openButton.style.display = "none";
+  }
+}
+
+async function checkForUpdates(manual) {
+  const status = document.getElementById("settingsUpdateStatus");
+  const openButton = document.getElementById("settingsOpenUpdate");
+  if (status) status.textContent = "检查中…";
+  if (openButton) openButton.style.display = "none";
+  try {
+    const release = await api.checkUpdate();
+    if (!release || release.error) throw new Error((release && release.error) || "检查更新失败");
+    const latest = String(release.latest || "").replace(/^v/i, "");
+    if (!latest) throw new Error("发布版本号为空");
+    updateInfo = {
+      latest,
+      hasUpdate: compareVersions(latest, appVersion) > 0,
+      url: release.url || GITHUB_RELEASE_URL
+    };
+    renderUpdateState();
+    if (updateInfo.hasUpdate) {
+      await showAlert(`发现新版本 ${latest}\n当前版本：${appVersion}\n请前往 GitHub 发布页更新。`);
+    } else if (manual) {
+      await showAlert("当前已是最新版本");
+    }
+  } catch (error) {
+    updateInfo = null;
+    if (status) status.textContent = "检查失败";
+    if (openButton) openButton.style.display = "none";
+    if (manual) await showAlert(`无法检查更新：${error.message || "请稍后重试"}`);
+  }
+}
+
+async function openSettingsExternal(url) {
+  try {
+    const result = await api.openExternalUrl(url);
+    if (result && result.error) throw new Error(result.error);
+  } catch (error) {
+    if (window.__TAURI__ || window.__TAURI_INTERNALS__) {
+      await showAlert("打开链接失败，请手动访问 GitHub 发布页");
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  }
+}
+
+async function openSettingsDataDirectory() {
+  try {
+    const result = await api.openDataDirectory();
+    if (result && result.error) await showAlert(result.error);
+  } catch (error) {
+    await showAlert("打开数据目录失败");
+  }
+}
+
+document.getElementById("btnSettingsPage").addEventListener("click", showSettingsPage);
+document.getElementById("settingsBack").addEventListener("click", loadBookshelf);
+document.getElementById("settingsOpenDataDir").addEventListener("click", openSettingsDataDirectory);
+document.getElementById("settingsClearCache").addEventListener("click", clearAllDownloadCache);
+document.getElementById("settingsAutoCheck").addEventListener("change", (event) => {
+  autoCheckUpdates = Boolean(event.target.checked);
+  saveGlobalSettings();
+  if (autoCheckUpdates) checkForUpdates(false);
+});
+document.getElementById("settingsCheckUpdate").addEventListener("click", () => { checkForUpdates(true); });
+document.getElementById("settingsOpenUpdate").addEventListener("click", () => {
+  openSettingsExternal(updateInfo && updateInfo.url ? updateInfo.url : GITHUB_RELEASE_URL);
+});
+document.getElementById("settingsOpenRepo").addEventListener("click", () => openSettingsExternal(GITHUB_REPO_URL));
+document.getElementById("settingsOpenRelease").addEventListener("click", () => openSettingsExternal(GITHUB_RELEASE_URL));
+document.getElementById("settingsPageTheme").addEventListener("click", () => {
+  applyTheme(currentTheme === "day" ? "night" : "day");
+  saveGlobalSettings();
+  updateSettingsDisplay();
+});
+document.getElementById("settingsPageFontDown").addEventListener("click", () => {
+  const idx = FONT_SIZES.indexOf(fontSize);
+  if (idx > 0) { applyFontSize(FONT_SIZES[idx - 1]); saveGlobalSettings(); updateSettingsDisplay(); }
+});
+document.getElementById("settingsPageFontUp").addEventListener("click", () => {
+  const idx = FONT_SIZES.indexOf(fontSize);
+  if (idx < FONT_SIZES.length - 1) { applyFontSize(FONT_SIZES[idx + 1]); saveGlobalSettings(); updateSettingsDisplay(); }
+});
+document.getElementById("settingsPageLineDown").addEventListener("click", () => {
+  const idx = LINE_HEIGHTS.indexOf(lineHeight);
+  if (idx > 0) { applyLineHeight(LINE_HEIGHTS[idx - 1]); saveGlobalSettings(); updateSettingsDisplay(); }
+});
+document.getElementById("settingsPageLineUp").addEventListener("click", () => {
+  const idx = LINE_HEIGHTS.indexOf(lineHeight);
+  if (idx < LINE_HEIGHTS.length - 1) { applyLineHeight(LINE_HEIGHTS[idx + 1]); saveGlobalSettings(); updateSettingsDisplay(); }
+});
+
+setupDropdown(document.getElementById("settingsPageFontDropdown"), (val) => {
+  applyFontSize(parseInt(val));
+  saveGlobalSettings();
+  updateSettingsDisplay();
+});
+setupDropdown(document.getElementById("settingsPageLineDropdown"), (val) => {
+  applyLineHeight(parseFloat(val));
+  saveGlobalSettings();
+  updateSettingsDisplay();
 });
 
 // ===== 自定义滚动条（复用） =====
@@ -2465,9 +3068,12 @@ window.addEventListener("popstate", (e) => {
     const win = raw.window.getCurrentWindow();
     if (!win.onCloseRequested) return;
     win.onCloseRequested(async (event) => {
-      if (!currentBook) return;
+      if (!currentBook && !downloadQueue.length && !downloadActiveJob) return;
       event.preventDefault();
-      try { await saveProgress(); } catch (e) { console.error("保存阅读进度失败", e); }
+      pauseDownloadsForShutdown();
+      if (currentBook) {
+        try { await saveProgress(); } catch (e) { console.error("保存阅读进度失败", e); }
+      }
       try { await (raw.core || raw).invoke("quit_app"); } catch (e) { console.error("退出失败", e); }
     });
   } catch (e) {
@@ -2479,8 +3085,9 @@ window.addEventListener("popstate", (e) => {
 // Tauri 模式没有 /api 路由，且 beforeunload 中无法等待异步 invoke，
 // 该模式下的阅读位置由滚动防抖保存兜底。
 window.addEventListener("beforeunload", () => {
-  if (!currentBook) return;
   if (window.__TAURI__ || window.__TAURI_INTERNALS__) return;
+  pauseDownloadsForShutdown();
+  if (!currentBook) return;
   const area = document.getElementById("contentArea");
   const ratio = area.scrollHeight > area.clientHeight
     ? area.scrollTop / (area.scrollHeight - area.clientHeight) : 0;

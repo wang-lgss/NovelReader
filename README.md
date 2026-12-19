@@ -20,7 +20,10 @@
 - 📑 **章节解析** — 识别「第X章」「楔子」「番外」等标题，超大章节自动拆分
 - 🌙 **日间 / 夜间模式** — CSS 变量驱动的主题切换；Windows 11 原生标题栏通过 DWM 同步配色，Windows 10 跟随明暗模式
 - 🔤 **字体 & 行距调节** — 下拉菜单 + 快捷按钮
-- 📚 **书架管理** — 重命名、删除、阅读进度记忆、本地/在线标签
+- 📚 **书架管理** — 本地书重命名、删除、阅读进度记忆、本地/在线标签；在线书名称跟随书城标题
+- ⬇️ **下载队列** — 在线章节离线缓存、暂停/继续、失败重试、历史记录和缓存清理
+- ⚙️ **设置页面** — 阅读设置、下载缓存、数据目录、版本检查与关于信息
+- 🔄 **版本检查** — 手动或自动检查 GitHub Release，仅提示新版本，不自动下载安装
 - 🏬 **书城榜单** — 推荐榜、完本榜、巅峰榜、口碑榜
 - 🔎 **番茄搜索** — 关键词搜索、书籍详情、评分、标签、简介、封面
 - 👀 **详情试读** — 目录抽屉、前两章试读、章节数与连载状态
@@ -31,6 +34,13 @@
 - 📜 **自定义滚动条** — 原生滚动条隐藏，统一风格的滚动条
 - 🖥️ **单实例锁** — 重复启动时激活已有窗口
 - 🌐 **双模式运行** — Tauri 桌面端 / 本地 HTTP 浏览器端共用业务逻辑与书架数据
+
+## 设置与更新
+
+- 设置页面集中管理主题、字号、行距、下载缓存、数据目录和版本信息。
+- 下载缓存可查看占用并一次性清除；下载历史支持单条删除。
+- 版本检查会对比当前版本与 GitHub Release，只提示新版本，不会自动下载或安装。
+- 应用设置和上次打开的书等基本信息保存在本地 `data/settings.json`；保存失败会提示，并限制重复弹窗频率。
 
 ## 更新日志
 
@@ -89,7 +99,7 @@ resources\heif\*.dll         # HEIC 封面解码
 便携版解压后的结构：
 
 ```text
-NovelReader_2.0.2_x64-portable\
+NovelReader_2.0.3_x64-portable\
 ├── NovelReader.exe
 ├── server.exe
 ├── resources\
@@ -125,20 +135,35 @@ http://127.0.0.1:2048
 
 ### 构建
 
+推荐使用本地构建脚本：
+
+```bat
+build.bat
+```
+
+脚本会：
+
+1. 构建 `server.exe`
+2. 同步 `frontend` 到 `src-tauri\resources\frontend`
+3. 构建 Tauri 桌面程序
+4. 在 `dist/` 生成完整便携 ZIP 和 NSIS 安装包
+
+也可以手动执行：
+
 ```bash
 cargo build --release --manifest-path src-tauri/Cargo.toml --bin server
 npx tauri build
 ```
 
-产物在 `src-tauri/target/release/bundle/`。
+Tauri 原始产物在 `src-tauri/target/release/bundle/`，便携包需要在发布前补齐 `resources/frontend`、`resources/heif` 和 `server.exe`。
 
 ### 发布
 
 发布由 `.github/workflows/release.yml` 在推送版本标签后远程构建并发布：
 
 ```bash
-git tag v2.0.2
-git push origin v2.0.2
+git tag v2.0.3
+git push origin v2.0.3
 ```
 
 推送前确认：
@@ -152,8 +177,8 @@ CHANGELOG.md 有对应版本条目
 远程构建会生成：
 
 ```text
-NovelReader_2.0.2_x64-setup.exe
-NovelReader_2.0.2_x64-portable.zip
+NovelReader_2.0.3_x64-setup.exe
+NovelReader_2.0.3_x64-portable.zip
 ```
 
 ## 项目结构
@@ -170,10 +195,13 @@ NovelReader_2.0.2_x64-portable.zip
 │   │   ├── lib.rs        # Tauri 命令、窗口管理、DWM 标题栏
 │   │   ├── shared.rs     # 本地书架、章节解析、在线书数据持久化
 │   │   ├── fanqie.rs     # 番茄书城、目录、正文、封面接口
+│   │   ├── appsign.rs    # 阅读接口请求签名
+│   │   ├── crypto.rs     # 签名辅助算法
 │   │   ├── heif.rs       # HEIC 封面本地解码
 │   │   └── bin/
 │   │       └── server.rs # HTTP 服务（浏览器模式）
 │   ├── resources/heif/   # HEIF 运行时 DLL
+│   ├── resources/frontend/ # 浏览器模式前端资源（构建时生成）
 │   ├── tests/            # 集成测试
 │   ├── capabilities/     # Tauri 权限配置
 │   ├── Cargo.toml
@@ -185,6 +213,7 @@ NovelReader_2.0.2_x64-portable.zip
 ├── start-desktop.ps1     # 桌面启动实现
 ├── start-browser.ps1     # 浏览器启动实现
 ├── start.ps1             # 兼容入口，默认桌面模式
+├── build.bat             # 本地构建、资源同步和便携包打包
 ├── data/                 # 用户数据目录（已 gitignore）
 │   ├── books/            # 本地书正文
 │   ├── books.json        # 本地书架数据
@@ -209,7 +238,7 @@ NovelReader_2.0.2_x64-portable.zip
 data/books/             本地书正文
 data/books.json         本地书书架记录和本地进度
 data/online-books.json  所有在线书、书架状态、阅读进度
-data/settings.json      主题、字号、行距、上次打开的书
+data/settings.json      主题、字号、行距、自动检查更新、上次打开的书
 data/device.json        每用户设备身份（device_id、install_id 等）
 ```
 

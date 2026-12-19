@@ -6,15 +6,27 @@ Set-Location $root
 
 $port = 2048
 
-function Stop-Listener([int]$p) {
+function Stop-OwnedListener([int]$p) {
+    $rootPrefix = $root.TrimEnd('\') + '\'
     $lines = netstat -ano | Select-String ":$p\s+.*LISTENING"
     foreach ($line in $lines) {
         $procId = ($line -split '\s+')[-1]
         if ($procId -match '^\d+$') {
-            try { Stop-Process -Id ([int]$procId) -Force -ErrorAction Stop }
-            catch { try { & taskkill /f /pid $procId 2>$null | Out-Null } catch { } }
+            $proc = Get-Process -Id ([int]$procId) -ErrorAction SilentlyContinue
+            if (-not $proc) { continue }
+            $path = $null
+            try { $path = $proc.Path } catch { }
+            $owned = ($proc.ProcessName -in @('server', 'NovelReader')) -and $path -and $path.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
+            if (-not $owned) {
+                Write-Host "Port $p is already in use by another process: $($proc.ProcessName) (PID $procId)" -ForegroundColor Red
+                Write-Host 'Close that process before starting NovelReader.' -ForegroundColor Yellow
+                return $false
+            }
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop }
+            catch { }
         }
     }
+    return $true
 }
 
 function Wait-Port([int]$p, [int]$seconds) {
@@ -32,8 +44,8 @@ function Wait-Port([int]$p, [int]$seconds) {
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargo) { Write-Host 'cargo not found; check Rust installation.' -ForegroundColor Red; exit 1 }
 
-Stop-Listener $port
-try { Get-Process NovelReader -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch { }
+if (-not (Stop-OwnedListener $port)) { exit 1 }
+try { Get-Process NovelReader -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith(($root.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue } catch { }
 
 $logDir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -58,7 +70,7 @@ try {
     Write-Host 'Server is running. Press Ctrl+C to stop.' -ForegroundColor Yellow
     Wait-Process -Id $server.Id
 } finally {
-    Stop-Listener $port
+    Stop-OwnedListener $port | Out-Null
     if ($server -and -not $server.HasExited) {
         try { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue } catch { }
     }

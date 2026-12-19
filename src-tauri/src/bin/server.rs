@@ -30,9 +30,13 @@ fn main() {
         let method = request.method().clone();
 
         match (method, url_path) {
-            (Method::Get, "/api/books") => json_response(request, &shared::get_books(&base)),
+            (Method::Get, "/api/books") => handle_get_books(request, &base),
             (Method::Get, "/api/settings") => json_response(request, &shared::get_settings(&base)),
+            (Method::Get, "/api/version") => json_response(request, &env!("CARGO_PKG_VERSION")),
+            (Method::Get, "/api/check-update") => handle_check_update(request),
             (Method::Post, "/api/settings") => handle_save_settings(request, &base),
+            (Method::Post, "/api/open-data-directory") => handle_open_data_directory(request),
+            (Method::Post, "/api/open-external-url") => handle_open_external_url(request),
             (Method::Post, "/api/import-book") => handle_import_book(request, &base),
             (Method::Post, "/api/open-saved") => handle_open_saved(request, &base),
             (Method::Post, "/api/store/search") => handle_store_search(request),
@@ -40,6 +44,7 @@ fn main() {
             (Method::Post, "/api/store/chapters") => handle_store_chapters(request),
             (Method::Post, "/api/store/contents") => handle_store_contents(request),
             (Method::Post, "/api/store/download-contents") => handle_store_download_contents(request),
+        (Method::Post, "/api/store/download-chapter") => handle_store_download_chapter(request),
     (Method::Post, "/api/store/rank") => handle_store_rank(request),
     (Method::Post, "/api/cover") => handle_cover(request),
     (Method::Post, "/api/cover-batch") => handle_cover_batch(request),
@@ -200,13 +205,17 @@ struct SaveSettingsBody {
     font_size: Option<u32>,
     #[serde(rename = "lineHeight")]
     line_height: Option<f64>,
+    #[serde(rename = "autoCheckUpdates")]
+    auto_check_updates: Option<bool>,
 }
 
 fn handle_save_settings(mut request: Request, base: &PathBuf) {
     let body = read_body(&mut request);
     if let Ok(b) = serde_json::from_str::<SaveSettingsBody>(&body) {
-        shared::save_settings(base, b.last_book_id, b.theme, b.font_size, b.line_height);
-        json_ok(request);
+        match shared::save_settings(base, b.last_book_id, b.theme, b.font_size, b.line_height, b.auto_check_updates) {
+            Ok(()) => json_ok(request),
+            Err(e) => json_error(request, &e, 500),
+        }
     } else {
         json_error(request, "无效请求", 400);
     }
@@ -357,6 +366,37 @@ struct StoreContentsBody {
     item_ids: Vec<String>,
 }
 
+fn handle_check_update(request: Request) {
+    match shared::fetch_latest_release() {
+        Ok(release) => json_response(request, &release),
+        Err(e) => json_error(request, &e, 502),
+    }
+}
+
+fn handle_open_data_directory(request: Request) {
+    match shared::open_data_directory() {
+        Ok(path) => json_response(request, &path),
+        Err(e) => json_error(request, &e, 500),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct OpenExternalUrlBody {
+    url: String,
+}
+
+fn handle_open_external_url(mut request: Request) {
+    let body = read_body(&mut request);
+    if let Ok(b) = serde_json::from_str::<OpenExternalUrlBody>(&body) {
+        match shared::open_external_url(&b.url) {
+            Ok(()) => json_ok(request),
+            Err(e) => json_error(request, &e, 400),
+        }
+    } else {
+        json_error(request, "无效请求", 400);
+    }
+}
+
 fn handle_store_contents(mut request: Request) {
     let body = read_body(&mut request);
     if let Ok(b) = serde_json::from_str::<StoreContentsBody>(&body) {
@@ -374,6 +414,26 @@ fn handle_store_download_contents(mut request: Request) {
     if let Ok(b) = serde_json::from_str::<StoreContentsBody>(&body) {
         match fanqie::fetch_contents_download(&b.item_ids, &b.book_id) {
             Ok(map) => json_response(request, &map),
+            Err(e) => json_error(request, &e, 502),
+        }
+    } else {
+        json_error(request, "无效请求", 400);
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct StoreDownloadChapterBody {
+    #[serde(rename = "bookId")]
+    book_id: String,
+    #[serde(rename = "itemId")]
+    item_id: String,
+}
+
+fn handle_store_download_chapter(mut request: Request) {
+    let body = read_body(&mut request);
+    if let Ok(b) = serde_json::from_str::<StoreDownloadChapterBody>(&body) {
+        match fanqie::fetch_download_chapter(&b.item_id, &b.book_id) {
+            Ok(text) => json_response(request, &text),
             Err(e) => json_error(request, &e, 502),
         }
     } else {
@@ -479,6 +539,13 @@ fn handle_add_store_book(mut request: Request, base: &PathBuf) {
 struct StoreProgressIdBody {
     #[serde(rename = "storeId")]
     store_id: String,
+}
+
+fn handle_get_books(request: Request, base: &PathBuf) {
+    match shared::get_books(base) {
+        Ok(books) => json_response(request, &books),
+        Err(e) => json_error(request, &e, 500),
+    }
 }
 
 fn handle_get_store_progress(mut request: Request, base: &PathBuf) {

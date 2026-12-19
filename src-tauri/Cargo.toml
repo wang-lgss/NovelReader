@@ -1,6 +1,6 @@
 [package]
 name = "NovelReader"
-version = "2.0.2"
+version = "2.0.3"
 description = "NovelReader local novel reader"
 authors = ["NovelReader"]
 license = ""
@@ -36,9 +36,10 @@ tauri-plugin-fs = "2"
 regex = "1"
 rand = "0.8"
 tiny_http = "0.12"
-ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 sm3 = "0.5"
 md-5 = "0.10"
+hex = "0.4"
 aes = "0.8"
 base64 = "0.22"
 flate2 = "1"

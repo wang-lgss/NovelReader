@@ -4,6 +4,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::time::Duration;
 
 pub mod shared;
+pub mod appsign;
+pub mod crypto;
 pub mod fanqie;
 pub mod heif;
 
@@ -71,7 +73,7 @@ fn show_already_running_message() {
 // ===== Tauri 命令（薄包装 shared 层） =====
 
 #[tauri::command]
-fn get_books(app: tauri::AppHandle) -> Vec<shared::Book> {
+fn get_books(app: tauri::AppHandle) -> Result<Vec<shared::Book>, String> {
     let _ = app;
     shared::get_books(&shared::data_root())
 }
@@ -83,9 +85,29 @@ fn get_settings(app: tauri::AppHandle) -> shared::Settings {
 }
 
 #[tauri::command]
-fn save_settings(app: tauri::AppHandle, lastBookId: Option<String>, theme: Option<String>, fontSize: Option<u32>, lineHeight: Option<f64>) {
+fn save_settings(app: tauri::AppHandle, lastBookId: Option<String>, theme: Option<String>, fontSize: Option<u32>, lineHeight: Option<f64>, autoCheckUpdates: Option<bool>) -> Result<(), String> {
     let _ = app;
-    shared::save_settings(&shared::data_root(), lastBookId, theme, fontSize, lineHeight)
+    shared::save_settings(&shared::data_root(), lastBookId, theme, fontSize, lineHeight, autoCheckUpdates)
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn check_update() -> Result<shared::LatestRelease, String> {
+    shared::fetch_latest_release()
+}
+
+#[tauri::command]
+fn open_data_directory() -> Result<String, String> {
+    shared::open_data_directory()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    shared::open_external_url(&url)
 }
 
 #[tauri::command]
@@ -205,6 +227,11 @@ fn store_contents(bookId: String, itemIds: Vec<String>) -> Result<std::collectio
 #[tauri::command]
 fn store_download_contents(bookId: String, itemIds: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
     fanqie::fetch_contents_download(&itemIds, &bookId)
+}
+
+#[tauri::command]
+fn store_download_chapter(bookId: String, itemId: String) -> Result<String, String> {
+    fanqie::fetch_download_chapter(&itemId, &bookId)
 }
 
 #[tauri::command]
@@ -406,6 +433,10 @@ pub fn run() {
             get_books,
             get_settings,
             save_settings,
+            app_version,
+            check_update,
+            open_data_directory,
+            open_external_url,
             import_book,
             open_saved,
             update_book,
@@ -417,6 +448,7 @@ pub fn run() {
             store_chapters,
             store_contents,
             store_download_contents,
+            store_download_chapter,
             reset_device_identity,
             rank_books,
             cover_jpeg,

@@ -92,6 +92,8 @@ pub struct Settings {
     pub font_size: u32,
     #[serde(default = "default_line_height")]
     pub line_height: f64,
+    #[serde(default)]
+    pub auto_check_updates: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -322,7 +324,7 @@ pub fn ensure_data(base: &Path) {
     }
     let s = settings_file(base);
     if !s.exists() {
-        fs::write(&s, "{\"lastBookId\":\"\",\"theme\":\"day\",\"fontSize\":17,\"lineHeight\":2.0}").ok();
+        fs::write(&s, "{\"lastBookId\":\"\",\"theme\":\"day\",\"fontSize\":17,\"lineHeight\":2.0,\"autoCheckUpdates\":false}").ok();
     }
 }
 
@@ -439,9 +441,9 @@ fn chunk_large_chapters(content: &str, chapters: &[Chapter]) -> Vec<Chapter> {
             result.push(ch.clone());
             continue;
         }
-        let total = (len + MAX_CHUNK_CHARS - 1) / MAX_CHUNK_CHARS;
+
+        let mut parts: Vec<Chapter> = Vec::new();
         let mut offset = ch.start;
-        let mut part = 1usize;
         while offset < ch.end {
             let mut end = std::cmp::min(offset + MAX_CHUNK_CHARS, ch.end);
             let mut next = end;
@@ -451,18 +453,28 @@ fn chunk_large_chapters(content: &str, chapters: &[Chapter]) -> Vec<Chapter> {
                 let mut split = end;
                 while split > lower {
                     if chars[split - 1] == '\n' {
-                        end = split - 1;
+                        // 换行符归入当前片段，下一片段从换行符后开始
+                        end = split;
                         next = split;
                         break;
                     }
                     split -= 1;
                 }
             }
-            let title = format!("{} ({}/{})", ch.title, part, total);
-            result.push(Chapter { title, start: offset, end, is_standard: ch.is_standard && part == 1 });
+            parts.push(Chapter {
+                title: String::new(),
+                start: offset,
+                end,
+                is_standard: ch.is_standard && parts.is_empty(),
+            });
             offset = next;
-            part += 1;
         }
+
+        let total = parts.len();
+        for (index, part) in parts.iter_mut().enumerate() {
+            part.title = format!("{} ({}/{})", ch.title, index + 1, total);
+        }
+        result.extend(parts);
     }
     result
 }
@@ -481,9 +493,20 @@ fn load_chapters(base: &Path, id: &str) -> Option<Vec<Chapter>> {
 
 // ===== 业务逻辑 =====
 
-fn load_books(base: &Path) -> BooksData {
-    let content = fs::read_to_string(data_file(base)).unwrap_or_default();
-    serde_json::from_str(&content).unwrap_or(BooksData { books: vec![] })
+fn load_books(base: &Path) -> Result<BooksData, String> {
+    let path = data_file(base);
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BooksData { books: vec![] });
+        }
+        Err(e) => return Err(format!("读取书架文件失败: {}", e)),
+    };
+    if content.trim().is_empty() {
+        return Err("书架文件为空，已停止加载以保护原数据".into());
+    }
+    serde_json::from_str(&content)
+        .map_err(|e| format!("书架文件解析失败，已停止加载以保护原数据: {}", e))
 }
 
 fn store_progress_file(base: &Path) -> PathBuf {
@@ -516,12 +539,12 @@ fn write_online_books(base: &Path, data: &OnlineBooksData) -> Result<(), String>
     .map_err(|e| format!("保存在线书籍失败：{}", e))
 }
 
-pub fn ensure_online_books(base: &Path) {
+pub fn ensure_online_books(base: &Path) -> Result<(), String> {
     ensure_data(base);
     if online_books_file(base).exists() {
-        return;
+        return Ok(());
     }
-    let old_books = load_books(base);
+    let old_books = load_books(base)?;
     let old_progress = load_store_progress(base);
     let mut online: Vec<OnlineBook> = Vec::new();
 
@@ -560,7 +583,7 @@ pub fn ensure_online_books(base: &Path) {
 
     // 先写在线上，再移除 books.json 里的在线条目。
     if write_online_books(base, &OnlineBooksData { books: online }).is_err() {
-        return;
+        return Ok(());
     }
     let mut local_only = old_books;
     local_only.books.retain(|b| b.store_id.is_none());
@@ -568,10 +591,11 @@ pub fn ensure_online_books(base: &Path) {
         &data_file(base),
         &serde_json::to_string_pretty(&local_only).unwrap_or_default(),
     );
+    Ok(())
 }
 
 pub fn get_store_progress(base: &Path, store_id: &str) -> Option<StoreProgress> {
-    ensure_online_books(base);
+    let _ = ensure_online_books(base);
     let data = load_online_books(base);
     data.books.iter().find(|b| b.store_id == store_id).map(|b| StoreProgress {
         last_chapter: b.last_chapter,
@@ -588,7 +612,7 @@ pub fn save_store_progress(
     name: Option<&str>,
     last_item_id: Option<&str>,
 ) -> Result<(), String> {
-    ensure_online_books(base);
+    ensure_online_books(base)?;
     let mut data = load_online_books(base);
     let title = name.map(str::trim).unwrap_or("").to_string();
     if let Some(book) = data.books.iter_mut().find(|b| b.store_id == store_id) {
@@ -630,7 +654,7 @@ pub fn add_store_book_with_replace(
     name: &str,
     replace: bool,
 ) -> Result<Book, String> {
-    ensure_online_books(base);
+    ensure_online_books(base)?;
     let mut data = load_online_books(base);
     let title = {
         let t = name.trim();
@@ -693,9 +717,9 @@ pub fn add_store_book_with_replace(
     })
 }
 
-pub fn get_books(base: &Path) -> Vec<Book> {
-    ensure_online_books(base);
-    let mut books = load_books(base).books;
+pub fn get_books(base: &Path) -> Result<Vec<Book>, String> {
+    ensure_online_books(base)?;
+    let mut books = load_books(base)?.books;
     books.retain(|b| b.store_id.is_none());
     let online = load_online_books(base);
     for b in online.books.into_iter().filter(|b| b.in_shelf) {
@@ -708,7 +732,7 @@ pub fn get_books(base: &Path) -> Vec<Book> {
             store_id: Some(b.store_id),
         });
     }
-    books
+    Ok(books)
 }
 
 pub fn get_settings(base: &Path) -> Settings {
@@ -718,17 +742,20 @@ pub fn get_settings(base: &Path) -> Settings {
         theme: "day".into(),
         font_size: 17,
         line_height: 2.0,
+        auto_check_updates: false,
     })
 }
 
-pub fn save_settings(base: &Path, last_book_id: Option<String>, theme: Option<String>, font_size: Option<u32>, line_height: Option<f64>) {
+pub fn save_settings(base: &Path, last_book_id: Option<String>, theme: Option<String>, font_size: Option<u32>, line_height: Option<f64>, auto_check_updates: Option<bool>) -> Result<(), String> {
     // 只覆盖显式传入的字段，避免“只改主题”把字号/行距重置回默认值
     let mut s = get_settings(base);
     if let Some(v) = last_book_id { s.last_book_id = v; }
     if let Some(v) = theme { s.theme = v; }
     if let Some(v) = font_size { s.font_size = v; }
     if let Some(v) = line_height { s.line_height = v; }
-    write_atomic(&settings_file(base), &serde_json::to_string_pretty(&s).unwrap_or_default()).ok();
+    if let Some(v) = auto_check_updates { s.auto_check_updates = v; }
+    write_atomic(&settings_file(base), &serde_json::to_string_pretty(&s).unwrap_or_default())
+        .map_err(|e| format!("保存设置失败：{}", e))
 }
 
 #[allow(dead_code)]
@@ -743,7 +770,7 @@ pub fn import_book_with_overwrite(
     overwrite: bool,
 ) -> Result<ImportResult, String> {
     ensure_data(base);
-    let mut data = load_books(base);
+    let mut data = load_books(base)?;
     let book_name = name.trim().to_string();
     if book_name.is_empty() {
         return Err("书名不能为空".into());
@@ -812,7 +839,7 @@ pub fn open_saved(base: &Path, id: &str) -> Result<OpenSavedResult, String> {
 
 pub fn update_book(base: &Path, id: &str, lastChapter: Option<usize>, lastPosition: Option<f64>) -> Result<(), String> {
     ensure_data(base);
-    let mut data = load_books(base);
+    let mut data = load_books(base)?;
     let updated = if let Some(book) = data.books.iter_mut().find(|b| b.id == id) {
         if let Some(v) = lastChapter { book.last_chapter = v; }
         if let Some(v) = lastPosition { book.last_position = v; }
@@ -828,7 +855,7 @@ pub fn update_book(base: &Path, id: &str, lastChapter: Option<usize>, lastPositi
 }
 
 pub fn delete_book(base: &Path, id: &str) -> Result<(), String> {
-    ensure_online_books(base);
+    ensure_online_books(base)?;
     if let Some(store_id) = id.strip_prefix("store-") {
         let mut data = load_online_books(base);
         if let Some(book) = data.books.iter_mut().find(|b| b.store_id == store_id) {
@@ -837,7 +864,7 @@ pub fn delete_book(base: &Path, id: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    let mut data = load_books(base);
+    let mut data = load_books(base)?;
     data.books.retain(|b| b.id != id);
     write_atomic(&data_file(base), &serde_json::to_string_pretty(&data).unwrap_or_default())
         .map_err(|e| format!("保存书架失败：{}", e))?;
@@ -851,27 +878,12 @@ pub fn rename_book(base: &Path, id: &str, newName: &str) -> Result<(), String> {
     if new_name.is_empty() || new_name.chars().count() > 50 {
         return Err("书名需在1-50字之间".into());
     }
-    ensure_online_books(base);
-    if let Some(store_id) = id.strip_prefix("store-") {
-        let mut data = load_online_books(base);
-        if !data.books.iter().any(|b| b.store_id == store_id) {
-            return Err("书籍不存在".into());
-        }
-        if data
-            .books
-            .iter()
-            .any(|b| b.in_shelf && b.store_id != store_id && b.name == new_name)
-        {
-            return Err("同名在线书已存在".into());
-        }
-        if let Some(book) = data.books.iter_mut().find(|b| b.store_id == store_id) {
-            book.name = new_name.to_string();
-            write_online_books(base, &data)?;
-        }
-        return Ok(());
+    if id.starts_with("store-") {
+        return Err("在线书不支持重命名".into());
     }
 
-    let mut data = load_books(base);
+    ensure_online_books(base)?;
+    let mut data = load_books(base)?;
     if !data.books.iter().any(|b| b.id == id) {
         return Err("书籍不存在".into());
     }
@@ -897,6 +909,124 @@ fn chrono_now() -> String {
 }
 
 // ===== 单元测试 =====
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestRelease {
+    pub latest: String,
+    pub url: String,
+}
+
+fn parse_release_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches(|c| c == 'v' || c == 'V').to_string()
+}
+
+pub fn fetch_latest_release() -> Result<LatestRelease, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(10))
+        .build();
+    const API: &str = "https://api.github.com/repos/wang-lgss/NovelReader/releases/latest";
+    const PAGE: &str = "https://github.com/wang-lgss/NovelReader/releases/latest";
+
+    let api_body = agent
+        .get(API)
+        .set("User-Agent", "NovelReader")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .ok()
+        .and_then(|resp| resp.into_string().ok());
+
+    if let Some(body) = api_body {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
+            let tag = value.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+            let latest = parse_release_tag(tag);
+            if !latest.is_empty() {
+                let url = value
+                    .get("html_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(PAGE)
+                    .to_string();
+                return Ok(LatestRelease { latest, url });
+            }
+        }
+    }
+
+    // API 限流或临时失败时，用 GitHub 发布页重定向兜底。
+    let response = agent
+        .get(PAGE)
+        .set("User-Agent", "NovelReader")
+        .call()
+        .map_err(|e| format!("无法访问 GitHub 发布页: {}", e))?;
+    let final_url = response.get_url().to_string();
+    let tag = final_url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let latest = parse_release_tag(tag);
+    if latest.is_empty() || latest == "latest" {
+        return Err("GitHub 发布页没有返回有效版本号".into());
+    }
+    Ok(LatestRelease {
+        latest,
+        url: final_url,
+    })
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {}", e))?;
+    }
+    Ok(())
+}
+
+pub fn open_external_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://github.com/wang-lgss/NovelReader") {
+        return Err("只允许打开 NovelReader 的 GitHub 页面".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {}", e))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("打开链接失败: {}", e))?;
+    }
+    Ok(())
+}
+
+pub fn open_data_directory() -> Result<String, String> {
+    let path = data_root();
+    open_path(&path)?;
+    Ok(path.to_string_lossy().to_string())
+}
 
 #[cfg(test)]
 mod tests {
@@ -1016,6 +1146,57 @@ mod tests {
     }
 
     #[test]
+    fn test_chunk_numbers_match_actual_parts_and_preserve_newlines() {
+        // 450000 字按最大长度只预估 2 段，但换行会让实际切分变成 3 段。
+        let mut content = String::new();
+        for i in 0..450000 {
+            if i == 130000 || i == 260000 {
+                content.push('\n');
+            } else {
+                content.push('龙');
+            }
+        }
+        let chapter = Chapter {
+            title: "长章".into(),
+            start: 0,
+            end: content.chars().count(),
+            is_standard: true,
+        };
+
+        let parts = chunk_large_chapters(&content, std::slice::from_ref(&chapter));
+        assert_eq!(parts.len(), 3, "换行导致的实际段数应被用于标题");
+        assert_eq!(parts[0].title, "长章 (1/3)");
+        assert_eq!(parts[1].title, "长章 (2/3)");
+        assert_eq!(parts[2].title, "长章 (3/3)");
+
+        let joined: String = parts
+            .iter()
+            .map(|part| slice_utf16(&content, part.start, part.end))
+            .collect();
+        assert_eq!(joined, content, "拆分后不应丢失换行符或其他字符");
+    }
+
+    #[test]
+    fn test_corrupt_books_file_is_not_overwritten() {
+        let base = std::env::temp_dir().join(format!("nr_corrupt_books_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        ensure_data(&base);
+
+        let path = data_file(&base);
+        let damaged = "{\"books\":[";
+        std::fs::write(&path, damaged).unwrap();
+
+        assert!(get_books(&base).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+
+        assert!(import_book_with_overwrite(&base, "test".into(), "content", false).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn test_discover_data_root_workspace() {
         let base = std::env::temp_dir().join(format!("nr_discover_{}", std::process::id()));
         let exe_dir = base.join("src-tauri").join("target").join("debug");
@@ -1091,7 +1272,7 @@ mod tests {
         assert_eq!(book.store_id.as_deref(), Some("sid-test"));
 
         save_store_progress(&base, "sid-test", 3, 0.25, Some("在线阅读测试"), Some("item-3")).unwrap();
-        let shelf = get_books(&base);
+        let shelf = get_books(&base).unwrap();
         let item = shelf.iter().find(|b| b.id == book.id).unwrap();
         assert_eq!(item.last_chapter, 3);
         assert_eq!(item.last_position, 0.25);
@@ -1105,7 +1286,7 @@ mod tests {
 
         // 删除书架书后，在线阅读进度保留
         delete_book(&base, &book.id).unwrap();
-        assert!(get_books(&base).is_empty());
+        assert!(get_books(&base).unwrap().is_empty());
         assert_eq!(get_store_progress(&base, "sid-test").unwrap().last_chapter, 7);
 
         // 重新加入书架时继承在线阅读进度
@@ -1157,12 +1338,12 @@ mod tests {
         )
         .unwrap();
 
-        let books = get_books(&base);
+        let books = get_books(&base).unwrap();
         assert_eq!(books.len(), 2);
         assert!(books.iter().any(|b| b.id == "local-1"));
         assert!(books.iter().any(|b| b.store_id.as_deref() == Some("sid-m")));
 
-        let local_only = load_books(&base);
+        let local_only = load_books(&base).unwrap();
         assert!(local_only.books.iter().all(|b| b.store_id.is_none()));
         assert!(base.join("online-books.json").exists());
         assert!(!base.join("books.pre-online-v1.json").exists());
@@ -1202,7 +1383,7 @@ mod tests {
         let name_17: String = std::iter::repeat('测').take(17).collect();
         assert_eq!(name_17.chars().count(), 17);
         rename_book(&base, &id, &name_17).unwrap();
-        assert_eq!(get_books(&base)[0].name, name_17);
+        assert_eq!(get_books(&base).unwrap()[0].name, name_17);
 
         // 51 个字符应被拒绝
         let name_51: String = std::iter::repeat('测').take(51).collect();
@@ -1210,6 +1391,39 @@ mod tests {
 
         // 纯空白应被拒绝
         assert!(rename_book(&base, &id, "   ").is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_online_book_rename_is_rejected() {
+        let base = std::env::temp_dir().join(format!("nr_online_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let book = add_store_book(&base, "sid-rename", "Online Name").unwrap();
+        assert_eq!(book.id, "store-sid-rename");
+        assert!(rename_book(&base, &book.id, "New Name").is_err());
+
+        let books = get_books(&base).unwrap();
+        let online = books.iter().find(|b| b.id == book.id).unwrap();
+        assert_eq!(online.name, "Online Name");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_save_settings_reports_write_error() {
+        let base = std::env::temp_dir().join(format!("nr_settings_error_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        ensure_data(&base);
+
+        let path = settings_file(&base);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+
+        assert!(save_settings(&base, None, Some("night".into()), None, None, None).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1240,13 +1454,13 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         ensure_data(&base);
 
-        save_settings(&base, None, Some("night".into()), None, None);
+        save_settings(&base, None, Some("night".into()), None, None, None).unwrap();
         let s = get_settings(&base);
         assert_eq!(s.theme, "night");
         assert_eq!(s.font_size, 17, "未传字段应保留默认值");
         assert_eq!(s.line_height, 2.0);
 
-        save_settings(&base, Some("book1".into()), None, Some(22), Some(3.0));
+        save_settings(&base, Some("book1".into()), None, Some(22), Some(3.0), None).unwrap();
         let s = get_settings(&base);
         assert_eq!(s.last_book_id, "book1");
         assert_eq!(s.theme, "night", "未传的主题不应被重置");

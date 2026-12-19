@@ -22,7 +22,7 @@
     <div id="lineHeightDropdown" class="tbDropdown collapsible">
       <span class="tbValue">2.0</span>
       <ul class="tbMenu">
-        <li data-value="1.4">1.4</li><li data-value="1.6">1.6</li><li data-value="1.8">1.8</li>
+        <li data-value="1.0">1.0</li><li data-value="1.2">1.2</li><li data-value="1.4">1.4</li><li data-value="1.6">1.6</li><li data-value="1.8">1.8</li>
         <li data-value="2.0" class="active">2.0</li><li data-value="2.2">2.2</li>
         <li data-value="2.4">2.4</li><li data-value="2.6">2.6</li><li data-value="2.8">2.8</li>
         <li data-value="3.0">3.0</li><li data-value="3.2">3.2</li><li data-value="3.4">3.4</li>
@@ -51,7 +51,7 @@
         <div class="settingsVal" id="settingsLineVal">2.0</div>
         <button id="settingsLineUp">↕+</button>
         <ul class="settingsMenu" id="settingsLineMenu">
-          <li data-value="1.4">1.4</li><li data-value="1.6">1.6</li><li data-value="1.8">1.8</li>
+          <li data-value="1.0">1.0</li><li data-value="1.2">1.2</li><li data-value="1.4">1.4</li><li data-value="1.6">1.6</li><li data-value="1.8">1.8</li>
           <li data-value="2.0" class="active">2.0</li><li data-value="2.2">2.2</li>
           <li data-value="2.4">2.4</li><li data-value="2.6">2.6</li><li data-value="2.8">2.8</li>
           <li data-value="3.0">3.0</li><li data-value="3.2">3.2</li><li data-value="3.4">3.4</li>
@@ -82,7 +82,10 @@
   <div id="bookshelf" style="display:none">
     <div id="bookshelfHeader">
       <h2>我的书架</h2>
-      <button id="btnOpen">＋ 导入</button>
+      <div id="bookshelfHeaderActions">
+        <button id="btnSettingsPage">设置</button>
+        <button id="btnOpen">＋ 导入</button>
+      </div>
     </div>
     <div id="bookList"></div>
   </div>
@@ -128,6 +131,109 @@
       </div>
     </div>
     </div>
+
+  <!-- 设置页面 -->
+  <div id="settingsPage" style="display:none">
+    <div id="settingsPageHeader">
+      <h2>设置</h2>
+      <button id="settingsBack">↩ 返回书架</button>
+    </div>
+
+    <section class="settingsSection">
+      <h3>阅读</h3>
+      <div class="settingsRow">
+        <span class="settingsLabel">字号</span>
+        <div class="settingsControl settingsNumberControl">
+          <button id="settingsPageFontDown" class="settingsButton">A-</button>
+          <div id="settingsPageFontDropdown" class="tbDropdown">
+            <span id="settingsPageFontVal" class="tbValue">17</span>
+            <ul id="settingsPageFontMenu" class="tbMenu">
+              <li data-value="12">12</li><li data-value="14">14</li><li data-value="16">16</li>
+              <li data-value="17">17</li><li data-value="18">18</li>
+              <li data-value="20">20</li><li data-value="22">22</li><li data-value="24">24</li>
+              <li data-value="26">26</li><li data-value="28">28</li>
+            </ul>
+          </div>
+          <button id="settingsPageFontUp" class="settingsButton">A+</button>
+        </div>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">行距</span>
+        <div class="settingsControl settingsNumberControl">
+          <button id="settingsPageLineDown" class="settingsButton">↕-</button>
+          <div id="settingsPageLineDropdown" class="tbDropdown">
+            <span id="settingsPageLineVal" class="tbValue">2.0</span>
+            <ul id="settingsPageLineMenu" class="tbMenu">
+              <li data-value="1.0">1.0</li><li data-value="1.2">1.2</li><li data-value="1.4">1.4</li><li data-value="1.6">1.6</li><li data-value="1.8">1.8</li>
+              <li data-value="2.0">2.0</li><li data-value="2.2">2.2</li><li data-value="2.4">2.4</li><li data-value="2.6">2.6</li><li data-value="2.8">2.8</li>
+              <li data-value="3.0">3.0</li><li data-value="3.2">3.2</li><li data-value="3.4">3.4</li><li data-value="3.6">3.6</li><li data-value="3.8">3.8</li><li data-value="4.0">4.0</li>
+            </ul>
+          </div>
+          <button id="settingsPageLineUp" class="settingsButton">↕+</button>
+        </div>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">主题</span>
+        <button id="settingsPageTheme" class="settingsButton">🌙 夜间模式</button>
+      </div>
+    </section>
+
+    <section class="settingsSection">
+      <h3>下载与缓存</h3>
+      <div class="settingsRow">
+        <span class="settingsLabel">下载缓存占用</span>
+        <span id="settingsCacheUsage" class="settingsValue">计算中…</span>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">缓存与记录</span>
+        <button id="settingsClearCache" class="settingsButton danger">删除所有下载缓存</button>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">数据目录</span>
+        <button id="settingsOpenDataDir" class="settingsButton">打开数据目录</button>
+      </div>
+    </section>
+
+    <section class="settingsSection">
+      <h3>更新</h3>
+      <div class="settingsRow">
+        <div>
+          <div class="settingsLabel">自动检测版本更新</div>
+          <div class="settingsHint">只检查并提示，不会自动下载或安装</div>
+        </div>
+        <label class="settingsSwitch">
+          <input type="checkbox" id="settingsAutoCheck" />
+          <span></span>
+        </label>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">版本更新</span>
+        <div class="settingsControl">
+          <span id="settingsUpdateStatus" class="settingsValue"></span>
+          <button id="settingsCheckUpdate" class="settingsButton">检查更新</button>
+          <button id="settingsOpenUpdate" class="settingsButton" style="display:none">打开发布页</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="settingsSection">
+      <h3>关于</h3>
+      <div class="settingsRow">
+        <span class="settingsLabel">当前版本</span>
+        <span id="settingsVersion" class="settingsValue">2.0.3</span>
+      </div>
+      <div class="settingsRow">
+        <span class="settingsLabel">项目链接</span>
+        <div class="settingsControl">
+          <button id="settingsOpenRepo" class="settingsButton">GitHub 项目</button>
+          <button id="settingsOpenRelease" class="settingsButton">发布页</button>
+        </div>
+      </div>
+      <p class="settingsAbout">
+        NovelReader 本地小说阅读器。
+      </p>
+    </section>
+  </div>
 
   <!-- 阅读区域 -->
   <div id="reader" style="display:none">

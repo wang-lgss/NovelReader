@@ -16,7 +16,7 @@ use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 
 const APP_BASE: &str = "https://api5-normal-sinfonlineb.fqnovel.com";
-const READER_BASE: &str = "https://api5-normal-sinfonlinec.fqnovel.com";
+const READER_BASE: &str = "https://api5-normal-sinfonlinea.fqnovel.com";
 const WEB_BASE: &str = "https://fanqienovel.com";
 const REG_KEY: &str = "ac25c67ddd8f38c1b37a2348828e222e";
 const UA_WEB: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -446,6 +446,52 @@ fn query_param(query: &str, key: &str) -> String {
     String::new()
 }
 
+fn content_request_pairs(
+    identity: &DeviceIdentity,
+    book_id: &str,
+    item_ids: &[String],
+    req_type: &str,
+    key_register_ts: u64,
+) -> Vec<(String, String)> {
+    let model = &identity.model;
+    let mut pairs: Vec<(String, String)> = vec![
+        ("iid".into(), identity.install_id.clone()),
+        ("device_id".into(), identity.device_id.clone()),
+        ("ac".into(), "wifi".into()),
+        ("channel".into(), "43536163a".into()),
+        ("aid".into(), "1967".into()),
+        ("app_name".into(), "novelapp".into()),
+        ("version_code".into(), "68132".into()),
+        ("version_name".into(), "6.8.1.32".into()),
+        ("device_platform".into(), "android".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("device_type".into(), model.device_model.clone()),
+        ("device_brand".into(), model.device_brand.clone()),
+        ("language".into(), "zh".into()),
+        ("os_api".into(), model.os_api.to_string()),
+        ("os_version".into(), model.os_version.clone()),
+        ("manifest_version_code".into(), "68132".into()),
+        ("resolution".into(), model.resolution.clone()),
+        ("dpi".into(), model.dpi.to_string()),
+        ("update_version_code".into(), "68132".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
+        ("dragon_device_type".into(), "0".into()),
+        ("pv_player".into(), "1".into()),
+        ("compliance_status".into(), "0".into()),
+        ("need_personal_recommend".into(), "0".into()),
+        ("player_so_load".into(), "1".into()),
+        ("cdid".into(), identity.cdid.clone()),
+        ("openudid".into(), identity.openudid.clone()),
+        ("book_id".into(), book_id.to_string()),
+        ("item_ids".into(), item_ids.join(",")),
+        ("req_type".into(), req_type.to_string()),
+        ("key_register_ts".into(), key_register_ts.to_string()),
+    ];
+    pairs.retain(|(_, value)| !value.is_empty());
+    pairs
+}
+
 fn device_query(extra: &[(&str, String)]) -> Result<String, String> {
     let identity = device_identity()?;
     let model = &identity.model;
@@ -755,9 +801,7 @@ static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 fn http_agent() -> &'static ureq::Agent {
     HTTP_AGENT.get_or_init(|| {
-        let tls = ureq::native_tls::TlsConnector::new().expect("初始化 TLS 失败");
         ureq::AgentBuilder::new()
-            .tls_connector(Arc::new(tls))
             .timeout(Duration::from_secs(40))
             .build()
     })
@@ -1307,6 +1351,86 @@ pub fn fetch_contents(item_ids: &[String], book_id: &str) -> Result<HashMap<Stri
     fetch_contents_mode(item_ids, book_id, "1")
 }
 
+/// 下载失败后的单章重试入口。正常下载仍走批量接口；失败章节才使用 full/v。
+pub fn fetch_download_chapter(item_id: &str, book_id: &str) -> Result<String, String> {
+    let real = content_key(false)?;
+    let key_bytes = hex_decode(&real);
+    let identity = device_identity()?;
+    let now = now_millis();
+    let mut pairs = content_request_pairs(
+        &identity,
+        book_id,
+        &[item_id.to_string()],
+        "0",
+        now,
+    );
+    for pair in &mut pairs {
+        if pair.0 == "item_ids" {
+            pair.0 = "item_id".into();
+        }
+    }
+    let signed = crate::appsign::sign_with(
+        &pairs,
+        now,
+        &identity.device_id,
+        "6.8.1.32",
+        None,
+        crate::appsign::Entropy::draw(now),
+    );
+    let url = format!("{}/reading/reader/full/v?{}", READER_BASE, signed.query);
+    let mut headers: HashMap<String, String> = HashMap::new();
+    headers.insert(
+        "User-Agent".into(),
+        "com.dragon.read/68132 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)".into(),
+    );
+    headers.insert("x-ss-dp".into(), "1967".into());
+    headers.insert("lc".into(), "101".into());
+    headers.insert(
+        "Cookie".into(),
+        format!(
+            "store-region=; store-region-src=; install_id={}; ttreq=",
+            identity.install_id
+        ),
+    );
+    headers.insert("Accept-Encoding".into(), "gzip".into());
+    for (key, value) in signed.headers {
+        headers.insert(key, value);
+    }
+    headers.insert(
+        "x-reading-request".into(),
+        format!(
+            "{}-{}",
+            now,
+            ((now / 1000).wrapping_mul(997)) % 2_147_483_647
+        ),
+    );
+    let raw = http("GET", &url, &headers, None)?;
+    if raw.is_empty() {
+        return Err("单章正文接口返回空响应（可能是签名或风控）".into());
+    }
+    let v = json_value(&raw)?;
+    if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
+        return Err(format!(
+            "单章正文接口错误: code={} {}",
+            as_str(&v, "code"),
+            as_str(&v, "message")
+        ));
+    }
+    let Some(item) = v.get("data").and_then(|x| x.as_object()) else {
+        return Err("单章正文接口未返回章节数据".into());
+    };
+    let item_code = item
+        .get("code_i32")
+        .and_then(|x| x.as_i64())
+        .or_else(|| item.get("code").and_then(|x| x.as_i64()))
+        .unwrap_or(0);
+    if item_code != 0 {
+        return Err(format!("单章正文接口章节错误: code={}", item_code));
+    }
+    decrypt_batch_chapter(item, &key_bytes)
+        .map_err(|e| format!("单章正文接口解密失败: {}", e))
+}
+
 /// 下载模式：req_type=0（Download），批量返回完整正文，适合离线导出。
 pub fn fetch_contents_download(item_ids: &[String], book_id: &str) -> Result<HashMap<String, String>, String> {
     fetch_contents_mode(item_ids, book_id, "0")
@@ -1318,49 +1442,202 @@ fn fetch_contents_mode(item_ids: &[String], book_id: &str, req_type: &str) -> Re
     }
     let real = content_key(false)?;
     let key_bytes = hex_decode(&real);
+    let identity = device_identity()?;
     let mut out = HashMap::new();
-    for item_id in item_ids {
-        let query = device_query(&[
-            ("_rticket", now_millis().to_string()),
-            ("item_id", item_id.clone()),
-            ("book_id", book_id.to_string()),
-            ("req_type", req_type.to_string()),
-            ("key_register_ts", now_millis().to_string()),
-        ])?;
-        let url = format!("{}/reading/reader/full/v?{}", READER_BASE, query);
-        let headers = app_headers(&query, now_secs())?;
-        let raw = http("GET", &url, &headers, None)?;
-        let v = json_value(&raw)?;
-        if v.get("code").and_then(|c| c.as_i64()) != Some(0) {
-            return Err(format!("正文接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")));
+    let mut first_error = None;
+    // A 50-chapter request can return per-item 101014. Keep each initial
+    // request small and split only the chapters that are reported too large.
+    const BATCH_CHUNK: usize = 10;
+    for chunk in item_ids.chunks(BATCH_CHUNK) {
+        fetch_batch_ids(
+            chunk,
+            book_id,
+            req_type,
+            &identity,
+            &key_bytes,
+            &mut out,
+            &mut first_error,
+        );
+    }
+    if out.is_empty() {
+        if let Some(error) = first_error {
+            return Err(error);
         }
-        let Some(item) = v.get("data").and_then(|x| x.as_object()) else {
-            continue;
-        };
-        let content = item.get("content").and_then(|x| x.as_str()).unwrap_or("");
-        if content.is_empty() {
-            continue;
-        }
-        let ct = match base64::engine::general_purpose::STANDARD.decode(content) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        if ct.len() < 32 {
-            continue;
-        }
-        let mut plain = aes_cbc_decrypt(&key_bytes, &ct[..16], &ct[16..]);
-        if plain.len() >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
-            use flate2::read::GzDecoder;
-            let mut d = GzDecoder::new(&plain[..]);
-            let mut buf = Vec::new();
-            if d.read_to_end(&mut buf).is_ok() {
-                plain = buf;
-            }
-        }
-        let html = String::from_utf8_lossy(&plain).to_string();
-        out.insert(item_id.clone(), html_to_text(&html));
+        return Err("批量正文接口未返回可用正文".into());
     }
     Ok(out)
+}
+
+fn set_batch_error(first_error: &mut Option<String>, error: String) {
+    if first_error.is_none() {
+        *first_error = Some(error);
+    }
+}
+
+fn batch_request(
+    item_ids: &[String],
+    book_id: &str,
+    req_type: &str,
+    identity: &DeviceIdentity,
+) -> Result<serde_json::Value, String> {
+    let now = now_millis();
+    let pairs = content_request_pairs(identity, book_id, item_ids, req_type, now);
+    let signed = crate::appsign::sign_with(
+        &pairs,
+        now,
+        &identity.device_id,
+        "6.8.1.32",
+        None,
+        crate::appsign::Entropy::draw(now),
+    );
+    let url = format!("{}/reading/reader/batch_full/v?{}", READER_BASE, signed.query);
+    let mut headers: HashMap<String, String> = HashMap::new();
+    headers.insert(
+        "User-Agent".into(),
+        "com.dragon.read/68132 (Linux; U; Android 14; zh_CN; 23127PN0CC; Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)".into(),
+    );
+    headers.insert("x-ss-dp".into(), "1967".into());
+    headers.insert("lc".into(), "101".into());
+    headers.insert(
+        "Cookie".into(),
+        format!(
+            "store-region=; store-region-src=; install_id={}; ttreq=",
+            identity.install_id
+        ),
+    );
+    headers.insert("Accept-Encoding".into(), "gzip".into());
+    for (key, value) in signed.headers {
+        headers.insert(key, value);
+    }
+    headers.insert(
+        "x-reading-request".into(),
+        format!(
+            "{}-{}",
+            now,
+            ((now / 1000).wrapping_mul(997)) % 2_147_483_647
+        ),
+    );
+    let raw = http("GET", &url, &headers, None)?;
+    if raw.is_empty() {
+        return Err("批量正文接口返回空响应（可能是签名或风控）".into());
+    }
+    json_value(&raw)
+}
+
+fn decrypt_batch_chapter(
+    item: &serde_json::Map<String, serde_json::Value>,
+    key_bytes: &[u8],
+) -> Result<String, String> {
+    let content = item.get("content").and_then(|x| x.as_str()).unwrap_or("");
+    if content.is_empty() {
+        return Err("批量正文接口章节正文为空".into());
+    }
+    let ct = base64::engine::general_purpose::STANDARD
+        .decode(content)
+        .map_err(|_| "批量正文接口章节正文解码失败".to_string())?;
+    if ct.len() < 32 {
+        return Err("批量正文接口章节正文长度异常".into());
+    }
+    let mut plain = aes_cbc_decrypt(key_bytes, &ct[..16], &ct[16..]);
+    if plain.len() >= 2 && plain[0] == 0x1f && plain[1] == 0x8b {
+        use flate2::read::GzDecoder;
+        let mut d = GzDecoder::new(&plain[..]);
+        let mut buf = Vec::new();
+        if d.read_to_end(&mut buf).is_ok() {
+            plain = buf;
+        }
+    }
+    let html = String::from_utf8_lossy(&plain).to_string();
+    Ok(html_to_text(&html))
+}
+
+fn fetch_batch_ids(
+    item_ids: &[String],
+    book_id: &str,
+    req_type: &str,
+    identity: &DeviceIdentity,
+    key_bytes: &[u8],
+    out: &mut HashMap<String, String>,
+    first_error: &mut Option<String>,
+) {
+    if item_ids.is_empty() {
+        return;
+    }
+    let v = match batch_request(item_ids, book_id, req_type, identity) {
+        Ok(v) => v,
+        Err(e) => {
+            set_batch_error(first_error, e);
+            return;
+        }
+    };
+    let top_code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+    if top_code == 101014 {
+        if item_ids.len() <= 1 {
+            set_batch_error(
+                first_error,
+                format!("批量正文接口包过大: item_ids={}", item_ids.join(",")),
+            );
+            return;
+        }
+        let (left, right) = item_ids.split_at(item_ids.len() / 2);
+        fetch_batch_ids(left, book_id, req_type, identity, key_bytes, out, first_error);
+        fetch_batch_ids(right, book_id, req_type, identity, key_bytes, out, first_error);
+        return;
+    }
+    if top_code != 0 {
+        set_batch_error(
+            first_error,
+            format!("批量正文接口错误: code={} {}", as_str(&v, "code"), as_str(&v, "message")),
+        );
+        return;
+    }
+    let Some(data) = v.get("data").and_then(|x| x.as_object()) else {
+        set_batch_error(first_error, "批量正文接口未返回章节数据".into());
+        return;
+    };
+
+    let mut too_big = Vec::new();
+    for item_id in item_ids {
+        let Some(item) = data.get(item_id).and_then(|x| x.as_object()) else {
+            set_batch_error(first_error, format!("批量正文接口缺少章节: {}", item_id));
+            continue;
+        };
+        let item_code = item
+            .get("code_i32")
+            .and_then(|x| x.as_i64())
+            .or_else(|| item.get("code").and_then(|x| x.as_i64()))
+            .unwrap_or(0);
+        if item_code == 101014 {
+            too_big.push(item_id.clone());
+            continue;
+        }
+        if item_code != 0 {
+            set_batch_error(
+                first_error,
+                format!("批量正文接口章节错误: item_id={} code={}", item_id, item_code),
+            );
+            continue;
+        }
+        match decrypt_batch_chapter(item, key_bytes) {
+            Ok(text) => {
+                out.insert(item_id.clone(), text);
+            }
+            Err(e) => set_batch_error(first_error, format!("{}: {}", item_id, e)),
+        }
+    }
+
+    if !too_big.is_empty() {
+        if too_big.len() == 1 {
+            set_batch_error(
+                first_error,
+                format!("批量正文接口包过大: item_id={}", too_big[0]),
+            );
+        } else {
+            let (left, right) = too_big.split_at(too_big.len() / 2);
+            fetch_batch_ids(left, book_id, req_type, identity, key_bytes, out, first_error);
+            fetch_batch_ids(right, book_id, req_type, identity, key_bytes, out, first_error);
+        }
+    }
 }
 
 fn html_to_text(html: &str) -> String {

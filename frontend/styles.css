@@ -579,6 +579,180 @@ body {
   color: #4a90d9;
 }
 
+#bookshelfHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* ===== 设置页面 ===== */
+#settingsPage {
+  max-width: 860px;
+  margin: 20px auto;
+  padding: 40px min(60px, 6vw);
+  box-sizing: border-box;
+}
+
+#settingsPageHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+#settingsPageHeader h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+
+#settingsPageHeader button {
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--btn-text);
+  font-size: 15px;
+  cursor: pointer;
+  transition: color 0.2s;
+}
+
+#settingsPageHeader button:hover {
+  color: #4a90d9;
+}
+
+.settingsSection {
+  margin-bottom: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 10px;
+  background: var(--reader-bg);
+  box-shadow: var(--reader-shadow);
+}
+
+.settingsSection h3 {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.settingsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 11px 0;
+  border-top: 1px solid var(--toolbar-border);
+}
+
+.settingsSection h3 + .settingsRow {
+  border-top: 0;
+}
+
+.settingsLabel {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.settingsHint {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.settingsValue {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settingsControl {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settingsNumberControl {
+  gap: 14px;
+}
+
+.settingsControl > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.settingsButton {
+  padding: 6px 10px;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 5px;
+  background: var(--btn-bg);
+  color: var(--btn-text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.settingsButton:hover {
+  background: var(--btn-hover);
+}
+
+.settingsButton.danger {
+  color: #c94a4a;
+}
+
+.settingsSwitch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 42px;
+  height: 24px;
+}
+
+.settingsSwitch input {
+  width: 0;
+  height: 0;
+  opacity: 0;
+}
+
+.settingsSwitch span {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--toolbar-border);
+  border-radius: 999px;
+  background: var(--btn-bg);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.settingsSwitch span::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--toolbar-bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 0.15s ease;
+}
+
+.settingsSwitch input:checked + span {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.settingsSwitch input:checked + span::before {
+  transform: translateX(18px);
+}
+
+.settingsAbout {
+  margin: 14px 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
 .bookItem {
   display: flex;
   align-items: center;
@@ -1366,8 +1540,8 @@ body {
   position: fixed;
   right: 24px;
   bottom: 24px;
-  width: 54px;
-  height: 54px;
+  width: 46px;
+  height: 46px;
   border: 0;
   border-radius: 50%;
   display: none;
@@ -1389,22 +1563,22 @@ body {
 }
 
 .downloadFab svg {
-  width: 25px;
-  height: 25px;
+  width: 22px;
+  height: 22px;
 }
 
 .downloadBadge {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 5px;
-  border-radius: 10px;
+  top: -3px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
   background: #e5484d;
   color: #fff;
-  font-size: 11px;
-  line-height: 19px;
+  font-size: 10px;
+  line-height: 17px;
   text-align: center;
   box-sizing: border-box;
 }
@@ -1412,10 +1586,10 @@ body {
 .downloadPanel {
   position: fixed;
   right: 24px;
-  bottom: 90px;
-  width: min(360px, calc(100vw - 32px));
-  max-height: min(60vh, 520px);
-  display: none;
+  bottom: 80px;
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(66vh, 580px);
+  display: flex;
   flex-direction: column;
   background: var(--toolbar-bg);
   color: var(--text);
@@ -1424,10 +1598,19 @@ body {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
   z-index: 1199;
   overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px) scale(0.98);
+  transform-origin: bottom right;
+  transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+  pointer-events: none;
 }
 
 .downloadPanel.show {
-  display: flex;
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
 }
 
 .downloadPanelHead {
@@ -1451,28 +1634,97 @@ body {
   cursor: pointer;
 }
 
+.downloadTabs {
+  display: flex;
+  gap: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--toolbar-border);
+}
+
+.downloadTab {
+  flex: 1;
+  min-width: 50%;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.downloadTab:hover {
+  background: var(--btn-bg);
+  color: var(--text);
+}
+
+.downloadTab.active {
+  background: var(--btn-bg);
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.downloadTab span {
+  margin-left: 4px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
 .downloadList {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 0;
+}
+
+.downloadList.downloadSwitch {
+  animation: downloadTabFade 0.18s ease;
+}
+
+@keyframes downloadTabFade {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .downloadEmpty {
-  padding: 28px 12px;
+  padding: 16px 12px;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
 }
 
 .downloadJob {
-  padding: 10px;
-  margin-bottom: 8px;
-  border: 1px solid var(--toolbar-border);
-  border-radius: 9px;
-  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--toolbar-border);
+  border-radius: 0;
+  background: transparent;
+  transition: background 0.15s ease;
 }
 
 .downloadJob:last-child {
-  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.downloadJob:hover {
+  background: var(--btn-bg);
+}
+
+.downloadJobMain {
+  flex: 1;
+  min-width: 0;
 }
 
 .downloadJobTop {
@@ -1483,22 +1735,27 @@ body {
 }
 
 .downloadJobTitle {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .downloadJobStatus {
   flex: none;
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .downloadProgress {
+  width: 100%;
   height: 5px;
-  margin-top: 9px;
+  margin-top: 8px;
   overflow: hidden;
   border-radius: 3px;
   background: var(--btn-bg);
@@ -1528,24 +1785,33 @@ body {
 }
 
 .downloadJobActions {
+  flex: none;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 4px;
 }
 
 .downloadJobActions button {
-  padding: 4px 9px;
-  border: 1px solid var(--toolbar-border);
+  padding: 5px 10px;
+  border: 1px solid transparent;
   border-radius: 5px;
-  background: var(--btn-bg);
-  color: var(--btn-text);
+  background: transparent;
+  color: var(--muted);
   font-size: 12px;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .downloadJobActions button:hover {
   background: var(--btn-hover);
+  color: var(--text);
+}
+
+.downloadJobActions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (max-width: 480px) {
@@ -1557,5 +1823,19 @@ body {
   .downloadPanel {
     right: 16px;
     bottom: 80px;
+  }
+}
+
+@media (max-width: 600px) {
+  #settingsPage {
+    padding: 24px 16px;
+  }
+
+  .settingsSection {
+    padding: 14px;
+  }
+
+  .settingsRow {
+    align-items: flex-start;
   }
 }
